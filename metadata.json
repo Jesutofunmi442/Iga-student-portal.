@@ -1,0 +1,6 @@
+{
+  "name": "IGA Student Portal",
+  "description": "Indomitable Genius Academy Student Portal for viewing published academic results, academic history, attendance, and official student profile.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

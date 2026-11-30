@@ -1,0 +1,644 @@
+{
+  "entities": {
+    "SchoolProfile": {
+      "title": "SchoolProfile",
+      "description": "Singleton institutional identity and contact details for Indomitable Genius Academy.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "number", "description": "Always 1 for singleton compatibility." },
+        "name": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "motto": { "type": "string", "maxLength": 240 },
+        "address": { "type": "string", "maxLength": 300 },
+        "phone": { "type": "string", "maxLength": 60 },
+        "email": { "type": "string", "maxLength": 160 },
+        "about": { "type": "string", "maxLength": 3000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "motto", "address", "phone", "email", "about", "updatedAt"]
+    },
+    "CountersDoc": {
+      "title": "CountersDoc",
+      "description": "Atomic sequential registration counters (metadata/counters).",
+      "type": "object",
+      "properties": {
+        "last_student_num": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["last_student_num", "updatedAt"]
+    },
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Trusted marker document confirming the sole verified school administrator UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "Profile": {
+      "title": "Profile",
+      "description": "Private authenticated staff/admin profile containing PII (owner + admin only).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "staff_code": { "type": "string", "minLength": 5, "maxLength": 32, "pattern": "^IGA-(ADMIN|STAFF)-[0-9A-Z]{3,8}$" },
+        "full_name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "role": { "type": "string", "enum": ["admin", "staff"] },
+        "department": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "deactivated"] },
+        "photo_path": { "type": "string", "maxLength": 300 },
+        "photo_url": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "staff_code", "full_name", "email", "role", "department", "phone", "status", "createdAt", "updatedAt"]
+    },
+    "StaffDirectoryEntry": {
+      "title": "StaffDirectoryEntry",
+      "description": "PII-free staff card visible to approved faculty (no email or phone).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "staff_code": { "type": "string", "minLength": 5, "maxLength": 32, "pattern": "^IGA-(ADMIN|STAFF)-[0-9A-Z]{3,8}$" },
+        "full_name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["admin", "staff"] },
+        "department": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "deactivated"] },
+        "photo_path": { "type": "string", "maxLength": 300 },
+        "photo_url": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "staff_code", "full_name", "role", "department", "status", "createdAt", "updatedAt"]
+    },
+    "LeadershipProfile": {
+      "title": "LeadershipProfile",
+      "description": "Executive leadership directory featuring Proprietor and senior academy officers.",
+      "type": "object",
+      "properties": {
+        "role_title": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "display_order": { "type": "number" },
+        "full_name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "subtitle": { "type": "string", "maxLength": 160 },
+        "bio": { "type": "string", "maxLength": 2000 },
+        "photo_path": { "type": "string", "maxLength": 300 },
+        "photo_url": { "type": "string", "maxLength": 1000 },
+        "photo_name": { "type": "string", "maxLength": 255 },
+        "photo_content_type": { "type": "string", "maxLength": 100 },
+        "photo_size": { "type": "number" },
+        "photo_updated_at": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["role_title", "display_order", "full_name", "subtitle", "bio", "createdAt", "updatedAt"]
+    },
+    "AcademicSession": {
+      "title": "AcademicSession",
+      "description": "Academic year & active term state; archived sessions become strictly immutable.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 9, "maxLength": 9, "pattern": "^[0-9]{4}/[0-9]{4}$" },
+        "active_term": { "type": "string", "enum": ["First Term", "Second Term", "Third Term"] },
+        "is_active": { "type": "boolean" },
+        "archived_at": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "active_term", "is_active", "createdAt", "updatedAt"]
+    },
+    "SchoolClass": {
+      "title": "SchoolClass",
+      "description": "Class register record scoped to an academic session.",
+      "type": "object",
+      "properties": {
+        "session_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "teacher_name": { "type": "string", "maxLength": 120 },
+        "created_by": { "type": "string", "maxLength": 128 },
+        "passcode_version": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["session_id", "name", "teacher_name", "created_by", "passcode_version", "createdAt", "updatedAt"]
+    },
+    "ClassAccessSecret": {
+      "title": "ClassAccessSecret",
+      "description": "Admin-only passcode secret for each class; verified server-side by rules without client reads.",
+      "type": "object",
+      "properties": {
+        "class_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "passcode": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "passcode_version": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["class_id", "passcode", "passcode_version", "updatedAt"]
+    },
+    "StaffClassAccess": {
+      "title": "StaffClassAccess",
+      "description": "Per-staff class unlock authorization granted only after matching the class passcode.",
+      "type": "object",
+      "properties": {
+        "staff_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "class_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "passcode_attempt": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "passcode_version": { "type": "number" },
+        "unlockedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["staff_id", "class_id", "passcode_attempt", "passcode_version", "unlockedAt"]
+    },
+    "StudentRecord": {
+      "title": "StudentRecord",
+      "description": "Enrolled student record scoped to session and class.",
+      "type": "object",
+      "properties": {
+        "student_code": { "type": "string", "minLength": 5, "maxLength": 24, "pattern": "^IGA-[0-9]{4,7}$" },
+        "session_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "class_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "full_name": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "gender": { "type": "string", "enum": ["Not specified", "Female", "Male"] },
+        "student_type": { "type": "string", "enum": ["Day Student", "Boarder"] },
+        "parent_phone": { "type": "string", "maxLength": 40 },
+        "photo_path": { "type": "string", "maxLength": 300 },
+        "photo_url": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["student_code", "session_id", "class_id", "full_name", "gender", "student_type", "parent_phone", "createdAt", "updatedAt"]
+    },
+    "StudentCodeClaim": {
+      "title": "StudentCodeClaim",
+      "description": "Unique index claim preventing duplicate random 4-digit IGA student codes.",
+      "type": "object",
+      "properties": {
+        "student_code": { "type": "string", "minLength": 8, "maxLength": 8, "pattern": "^IGA-[1-9][0-9]{3}$" },
+        "student_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "session_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["student_code", "student_id", "session_id", "createdAt"]
+    },
+    "SubjectRecord": {
+      "title": "SubjectRecord",
+      "description": "Academic subject assigned to a class.",
+      "type": "object",
+      "properties": {
+        "session_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "class_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "teachers": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["session_id", "class_id", "name", "teachers", "createdAt", "updatedAt"]
+    },
+    "ExamResult": {
+      "title": "ExamResult",
+      "description": "Continuous Assessment (0-30) + Examination (0-70) result for a student.",
+      "type": "object",
+      "properties": {
+        "session_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "term": { "type": "string", "enum": ["First Term", "Second Term", "Third Term"] },
+        "class_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subject_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "student_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "test_score": { "type": "number" },
+        "exam_score": { "type": "number" },
+        "total_score": { "type": "number" },
+        "grade": { "type": "string", "enum": ["A", "B", "C", "D", "E", "F"] },
+        "is_published": { "type": "boolean" },
+        "published_at": { "type": "string", "format": "date-time" },
+        "published_by": { "type": "string", "maxLength": 128 },
+        "updated_by": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["session_id", "term", "class_id", "subject_id", "student_id", "test_score", "exam_score", "total_score", "grade", "updated_by", "updatedAt"]
+    },
+    "StudentAccessSecret": {
+      "title": "StudentAccessSecret",
+      "description": "Admin-only vault storing each student's unique IGA-XXXXXX Student Portal access code, SHA-256 hash, version, and active/revoked status.",
+      "type": "object",
+      "properties": {
+        "student_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "student_code": { "type": "string", "minLength": 5, "maxLength": 24, "pattern": "^IGA-[0-9]{4,7}$" },
+        "session_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "class_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "access_code": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^IGA-[A-Z0-9]{6}$" },
+        "code_hash": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
+        "code_version": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "revoked"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "revokedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["student_id", "student_code", "session_id", "class_id", "access_code", "code_hash", "code_version", "status", "createdAt", "updatedAt"]
+    },
+    "StudentAccessVerifier": {
+      "title": "StudentAccessVerifier",
+      "description": "Hash-keyed verification lookup allowing single-document verification of an IGA-XXXXXX access code without exposing plaintext codes or allowing list queries.",
+      "type": "object",
+      "properties": {
+        "code_hash": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
+        "student_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "student_code": { "type": "string", "minLength": 5, "maxLength": 24, "pattern": "^IGA-[0-9]{4,7}$" },
+        "session_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "class_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code_version": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "revoked"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code_hash", "student_id", "student_code", "session_id", "class_id", "code_version", "status", "updatedAt"]
+    },
+    "StudentPortalSession": {
+      "title": "StudentPortalSession",
+      "description": "Verified Student Portal session binding one Firebase Auth UID strictly to a single student record after backend rule verification.",
+      "type": "object",
+      "properties": {
+        "auth_uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "student_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "student_code": { "type": "string", "minLength": 5, "maxLength": 24, "pattern": "^IGA-[0-9]{4,7}$" },
+        "session_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "class_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code_hash": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
+        "code_version": { "type": "number" },
+        "verifiedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["auth_uid", "student_id", "student_code", "session_id", "class_id", "code_hash", "code_version", "verifiedAt"]
+    },
+    "ResultPublication": {
+      "title": "ResultPublication",
+      "description": "Administrator-controlled release state gating student visibility of term exam results per class.",
+      "type": "object",
+      "properties": {
+        "session_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "term": { "type": "string", "enum": ["First Term", "Second Term", "Third Term"] },
+        "class_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "is_published": { "type": "boolean" },
+        "published_by": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "published_by_name": { "type": "string", "maxLength": 120 },
+        "published_at": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["session_id", "term", "class_id", "is_published", "published_by", "published_by_name", "updatedAt"]
+    },
+    "AttendanceRecord": {
+      "title": "AttendanceRecord",
+      "description": "Daily class attendance entry.",
+      "type": "object",
+      "properties": {
+        "session_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "term": { "type": "string", "enum": ["First Term", "Second Term", "Third Term"] },
+        "class_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "student_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "attendance_date": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "status": { "type": "string", "enum": ["Present", "Absent"] },
+        "recorded_by": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["session_id", "term", "class_id", "student_id", "attendance_date", "status", "recorded_by", "updatedAt"]
+    },
+    "TimetableEntry": {
+      "title": "TimetableEntry",
+      "description": "Monday-to-Friday class lesson schedule item.",
+      "type": "object",
+      "properties": {
+        "session_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "class_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "day_of_week": { "type": "string", "enum": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"] },
+        "period_time": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "subject_name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "teacher_name": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["session_id", "class_id", "day_of_week", "period_time", "subject_name", "teacher_name", "createdAt", "updatedAt"]
+    },
+    "Hostel": {
+      "title": "Hostel",
+      "description": "Boarding hostel residence building.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "gender_restriction": { "type": "string", "enum": ["Male", "Female", "Mixed"] },
+        "warden_name": { "type": "string", "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "gender_restriction", "warden_name", "description", "createdAt", "updatedAt"]
+    },
+    "HostelRoom": {
+      "title": "HostelRoom",
+      "description": "Dormitory room inside a hostel.",
+      "type": "object",
+      "properties": {
+        "hostel_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "room_number": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "floor_label": { "type": "string", "maxLength": 60 },
+        "bed_capacity": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["hostel_id", "room_number", "floor_label", "bed_capacity", "createdAt", "updatedAt"]
+    },
+    "HostelAllocation": {
+      "title": "HostelAllocation",
+      "description": "Session-scoped bed allocation for a boarder student.",
+      "type": "object",
+      "properties": {
+        "session_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "student_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "hostel_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "room_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "bed_label": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "allocatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["session_id", "student_id", "hostel_id", "room_id", "bed_label", "allocatedAt"]
+    },
+    "HostelAttendance": {
+      "title": "HostelAttendance",
+      "description": "Boarder morning/evening hostel roll call record.",
+      "type": "object",
+      "properties": {
+        "session_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "student_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "roll_date": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "session_slot": { "type": "string", "enum": ["Morning Roll Call", "Evening Roll Call"] },
+        "status": { "type": "string", "enum": ["Present", "Absent", "On Leave"] },
+        "notes": { "type": "string", "maxLength": 300 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["session_id", "student_id", "roll_date", "session_slot", "status", "notes", "updatedAt"]
+    },
+    "HostelPermission": {
+      "title": "HostelPermission",
+      "description": "Boarder exeat/leave authorization and return tracking.",
+      "type": "object",
+      "properties": {
+        "session_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "student_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reason": { "type": "string", "minLength": 2, "maxLength": 300 },
+        "destination": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "departure_at": { "type": "string", "minLength": 10, "maxLength": 40 },
+        "expected_return_at": { "type": "string", "minLength": 10, "maxLength": 40 },
+        "returned_at": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["Approved", "Returned", "Overdue"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["session_id", "student_id", "reason", "destination", "departure_at", "expected_return_at", "status", "createdAt", "updatedAt"]
+    },
+    "HostelVisitor": {
+      "title": "HostelVisitor",
+      "description": "Hostel visitor sign-in/sign-out log.",
+      "type": "object",
+      "properties": {
+        "session_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "student_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "visitor_name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "relationship": { "type": "string", "maxLength": 80 },
+        "visitor_phone": { "type": "string", "maxLength": 40 },
+        "purpose": { "type": "string", "maxLength": 300 },
+        "checkInAt": { "type": "string", "format": "date-time" },
+        "check_out_at": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["session_id", "student_id", "visitor_name", "relationship", "visitor_phone", "purpose", "checkInAt", "updatedAt"]
+    },
+    "Announcement": {
+      "title": "Announcement",
+      "description": "Official session announcement.",
+      "type": "object",
+      "properties": {
+        "session_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "body": { "type": "string", "minLength": 2, "maxLength": 3000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["session_id", "title", "body", "createdAt"]
+    },
+    "SchoolEvent": {
+      "title": "SchoolEvent",
+      "description": "Calendar event scoped to an academic session.",
+      "type": "object",
+      "properties": {
+        "session_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "event_date": { "type": "string", "minLength": 10, "maxLength": 40 },
+        "location": { "type": "string", "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "image_path": { "type": "string", "maxLength": 300 },
+        "image_url": { "type": "string", "maxLength": 1000 },
+        "image_name": { "type": "string", "maxLength": 255 },
+        "image_content_type": { "type": "string", "maxLength": 100 },
+        "image_size": { "type": "number" },
+        "image_updated_at": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["session_id", "title", "event_date", "location", "description", "createdAt", "updatedAt"]
+    },
+    "GalleryPhoto": {
+      "title": "GalleryPhoto",
+      "description": "Academy campus gallery image metadata.",
+      "type": "object",
+      "properties": {
+        "caption": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "image_path": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["caption", "image_path", "createdAt"]
+    },
+    "DocumentItem": {
+      "title": "DocumentItem",
+      "description": "Official school circular, syllabus, or policy in Document Centre.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "category": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "storage_path": { "type": "string", "maxLength": 300 },
+        "external_url": { "type": "string", "maxLength": 500 },
+        "file_name": { "type": "string", "maxLength": 255 },
+        "file_size": { "type": "number" },
+        "mime_type": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "category", "createdAt"]
+    },
+    "PortalNotification": {
+      "title": "PortalNotification",
+      "description": "Portal-wide activity/alert notification.",
+      "type": "object",
+      "properties": {
+        "session_id": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "type": { "type": "string", "enum": ["info", "notice", "event", "timetable", "hostel", "security"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "body", "type", "createdAt"]
+    },
+    "NotificationRead": {
+      "title": "NotificationRead",
+      "description": "Per-user read receipt for portal notifications.",
+      "type": "object",
+      "properties": {
+        "notification_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "user_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "readAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["notification_id", "user_id", "readAt"]
+    },
+    "AuditLogEntry": {
+      "title": "AuditLogEntry",
+      "description": "Immutable append-only activity audit trail readable strictly by admin.",
+      "type": "object",
+      "properties": {
+        "actor_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actor_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "actor_role": { "type": "string", "enum": ["admin", "staff"] },
+        "action": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "details": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actor_id", "actor_name", "actor_role", "action", "details", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/school_profile/{docId}": {
+      "schema": { "$ref": "#/entities/SchoolProfile" },
+      "description": "Singleton school identity document (docId == 'singleton')."
+    },
+    "/metadata/{counterId}": {
+      "schema": { "$ref": "#/entities/CountersDoc" },
+      "description": "Atomic sequential ID generator state (counterId == 'counters')."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminMarker" },
+      "description": "Trusted administrator marker document."
+    },
+    "/profiles/{uid}": {
+      "schema": { "$ref": "#/entities/Profile" },
+      "description": "Authenticated user account profiles (PII protected: owner or admin only)."
+    },
+    "/staff_directory/{uid}": {
+      "schema": { "$ref": "#/entities/StaffDirectoryEntry" },
+      "description": "Non-PII staff cards for approved faculty viewing."
+    },
+    "/leadership_profiles/{leaderId}": {
+      "schema": { "$ref": "#/entities/LeadershipProfile" },
+      "description": "Proprietor and senior academy officers."
+    },
+    "/academic_sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/AcademicSession" },
+      "description": "Academic sessions and term control."
+    },
+    "/classes/{classId}": {
+      "schema": { "$ref": "#/entities/SchoolClass" },
+      "description": "Class registers per session."
+    },
+    "/class_access_secrets/{classId}": {
+      "schema": { "$ref": "#/entities/ClassAccessSecret" },
+      "description": "Admin-only class passcode secrets."
+    },
+    "/staff_class_access/{accessId}": {
+      "schema": { "$ref": "#/entities/StaffClassAccess" },
+      "description": "Verified staff unlock grants keyed by {staffId}_{classId}."
+    },
+    "/students/{studentId}": {
+      "schema": { "$ref": "#/entities/StudentRecord" },
+      "description": "Enrolled students per session and class."
+    },
+    "/student_codes/{studentCode}": {
+      "schema": { "$ref": "#/entities/StudentCodeClaim" },
+      "description": "Unique index claims guaranteeing no duplicate random 4-digit IGA-XXXX student IDs."
+    },
+    "/subjects/{subjectId}": {
+      "schema": { "$ref": "#/entities/SubjectRecord" },
+      "description": "Subjects per class."
+    },
+    "/exam_results/{resultId}": {
+      "schema": { "$ref": "#/entities/ExamResult" },
+      "description": "CA + Exam scores per term/class/subject/student (student-visible only when is_published == true)."
+    },
+    "/result_publications/{pubId}": {
+      "schema": { "$ref": "#/entities/ResultPublication" },
+      "description": "Administrator result release status keyed by {sessionId}_{termKey}_{classId}."
+    },
+    "/student_access_secrets/{studentId}": {
+      "schema": { "$ref": "#/entities/StudentAccessSecret" },
+      "description": "Admin-only vault containing student IGA-XXXXXX portal access codes."
+    },
+    "/student_access_verifiers/{codeHash}": {
+      "schema": { "$ref": "#/entities/StudentAccessVerifier" },
+      "description": "Non-listable SHA-256 hash verification documents for student access codes."
+    },
+    "/student_portal_sessions/{authUid}": {
+      "schema": { "$ref": "#/entities/StudentPortalSession" },
+      "description": "Verified Student Portal sessions keyed by Firebase Auth UID."
+    },
+    "/attendance_records/{attendanceId}": {
+      "schema": { "$ref": "#/entities/AttendanceRecord" },
+      "description": "Daily class attendance logs."
+    },
+    "/timetable_entries/{entryId}": {
+      "schema": { "$ref": "#/entities/TimetableEntry" },
+      "description": "Weekly Monday-Friday class schedule."
+    },
+    "/hostels/{hostelId}": {
+      "schema": { "$ref": "#/entities/Hostel" },
+      "description": "Boarding hostel buildings."
+    },
+    "/hostel_rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/HostelRoom" },
+      "description": "Hostel rooms & capacities."
+    },
+    "/hostel_allocations/{allocationId}": {
+      "schema": { "$ref": "#/entities/HostelAllocation" },
+      "description": "Session boarder bed allocations."
+    },
+    "/hostel_attendance/{rollId}": {
+      "schema": { "$ref": "#/entities/HostelAttendance" },
+      "description": "Morning and evening hostel roll calls."
+    },
+    "/hostel_permissions/{permissionId}": {
+      "schema": { "$ref": "#/entities/HostelPermission" },
+      "description": "Boarder exeat permissions."
+    },
+    "/hostel_visitors/{visitorId}": {
+      "schema": { "$ref": "#/entities/HostelVisitor" },
+      "description": "Hostel visitor sign-in/out records."
+    },
+    "/announcements/{announcementId}": {
+      "schema": { "$ref": "#/entities/Announcement" },
+      "description": "Session announcements."
+    },
+    "/events/{eventId}": {
+      "schema": { "$ref": "#/entities/SchoolEvent" },
+      "description": "Session school calendar events."
+    },
+    "/school_gallery/{photoId}": {
+      "schema": { "$ref": "#/entities/GalleryPhoto" },
+      "description": "School photo gallery records."
+    },
+    "/documents/{docId}": {
+      "schema": { "$ref": "#/entities/DocumentItem" },
+      "description": "Official Document Centre items."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/PortalNotification" },
+      "description": "Portal activity notifications."
+    },
+    "/notification_reads/{readId}": {
+      "schema": { "$ref": "#/entities/NotificationRead" },
+      "description": "Per-user notification read receipts."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLogEntry" },
+      "description": "Append-only portal audit logs (admin read only)."
+    }
+  }
+}

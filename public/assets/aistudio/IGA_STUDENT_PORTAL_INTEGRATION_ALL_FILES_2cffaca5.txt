@@ -1,0 +1,3602 @@
+IGA STUDENT PORTAL — INTEGRATION SOURCE BUNDLE
+This is a text bundle containing the original integration files. Preserve code exactly.
+Do not expose Firebase secrets or create a new Firebase project/database.
+
+
+========================================================================================
+FILE: README_INTEGRATION.md
+========================================================================================
+# IGA Student Portal Integration Package
+
+This archive contains the exact, unmodified source files from the IGA Staff/Admin Portal needed to integrate the separate IGA Student Portal with the shared Firebase project.
+
+## Included Files (Original Paths Preserved)
+- `src/lib/studentPortalBridge.ts` — Student access-code verification, session management, and scoped data bundle loader
+- `src/lib/utils.ts` — Includes `normalizeStudentAccessCode`, `isValidStudentAccessCodeFormat`, and `sha256Hex`
+- `src/lib/firebase.ts` — Firebase App, Auth (`browserLocalPersistence`), named Firestore DB, and Storage initialization
+- `src/types/portal.ts` — Exact TypeScript interfaces for students, access codes, sessions, results, attendance, timetable, announcements, and events
+- `firebase-applet-config.json` — Exact Firebase Web SDK configuration (Project ID, named Firestore DB ID, Web API key, App ID, Storage bucket)
+- `firestore.rules` — Server-side Firestore Security Rules enforcing Student Portal verification and published-only exam results
+- `storage.rules` — Firebase Storage Security Rules
+- `firebase-blueprint.json` — Complete JSON Schema & Firestore collection blueprint
+- `server.ts` — Existing Express/Vite server (exposes `/api/health` and SPA static serving only; no custom auth endpoints)
+
+## Firebase Identifiers
+- Project ID: `ultimate-cortex-d01dl`
+- Named Firestore Database ID: `ai-studio-remixremixremixi-4d4a2194-f9e5-42ef-bb92-5d9dccdd3e0f`
+- Storage Bucket: `ultimate-cortex-d01dl.firebasestorage.app`
+
+## Cloud Functions & Backend Verification Note
+There are **no Cloud Functions** in this project. Student access-code verification is enforced server-side by `firestore.rules` (`student_access_verifiers/{codeHash}` + `student_access_secrets/{studentId}` + `student_portal_sessions/{authUid}`).
+Ensure **Anonymous** sign-in is enabled in Firebase Console -> Authentication -> Sign-in method.
+
+## Missing Peer Import Note (`./portalApi`)
+Line 15 of `src/lib/studentPortalBridge.ts` imports `getSignedStorageUrl` from `./portalApi`.
+In your new Student Portal workspace, create `src/lib/portalApi.ts` with the exact `getSignedStorageUrl` implementation from lines 169-191 of the Staff/Admin portal's `src/lib/portalApi.ts`:
+
+```ts
+import { getDownloadURL, ref } from 'firebase/storage';
+import { storage } from './firebase';
+
+const signedUrlCache = new Map<string, { url: string; expiresAt: number }>();
+
+export async function getSignedStorageUrl(
+  bucket: string,
+  path: string | null | undefined
+): Promise<string | null> {
+  if (!path) return null;
+  const key = `${bucket}:${path}`;
+  const cached = signedUrlCache.get(key);
+  if (cached && cached.expiresAt > Date.now() + 60_000) {
+    return cached.url;
+  }
+
+  try {
+    const url = await getDownloadURL(ref(storage, `${bucket}/${path}`));
+    signedUrlCache.set(key, {
+      url,
+      expiresAt: Date.now() + 3000_000,
+    });
+    return url;
+  } catch (err) {
+    console.warn(`Unable to resolve Storage URL for ${bucket}/${path}:`, err);
+    return null;
+  }
+}
+```
+
+
+========================================================================================
+FILE: src/lib/firebase.ts
+========================================================================================
+import { initializeApp, getApps, getApp } from 'firebase/app';
+import {
+  browserLocalPersistence,
+  getAuth,
+  GoogleAuthProvider,
+  setPersistence,
+} from 'firebase/auth';
+import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import { getStorage } from 'firebase/storage';
+import firebaseConfig from '../../firebase-applet-config.json';
+
+export const AUTHORIZED_ADMIN_EMAIL = 'indomitablegeniusadmin@gmail.com';
+export const BLOCKED_PORTAL_EMAILS = new Set(['smilegreat02@gmail.com']);
+
+export function isBlockedPortalEmail(email: string | null | undefined): boolean {
+  return Boolean(email && BLOCKED_PORTAL_EMAILS.has(email.trim().toLowerCase()));
+}
+
+export const isFirebaseConfigured = Boolean(
+  firebaseConfig?.projectId &&
+    firebaseConfig?.apiKey &&
+    firebaseConfig?.firestoreDatabaseId
+);
+
+export const firebaseProjectId = firebaseConfig.projectId || '';
+export const firebaseDatabaseId = firebaseConfig.firestoreDatabaseId || '';
+
+export const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const auth = getAuth(app);
+void setPersistence(auth, browserLocalPersistence).catch(() => undefined);
+export const storage = getStorage(app);
+
+export const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo:
+        auth.currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
+    },
+    operationType,
+    path,
+  };
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+async function testConnection() {
+  if (!isFirebaseConfigured) return;
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration.');
+    }
+  }
+}
+
+void testConnection();
+
+
+========================================================================================
+FILE: src/lib/utils.ts
+========================================================================================
+export function calculateGrade(total: number): string {
+  if (total >= 70) return 'A';
+  if (total >= 60) return 'B';
+  if (total >= 50) return 'C';
+  if (total >= 45) return 'D';
+  if (total >= 40) return 'E';
+  return 'F';
+}
+
+export function escHtml(value: unknown): string {
+  return String(value ?? '').replace(/[&<>"']/g, (ch) => {
+    const map: Record<string, string> = {
+      '&': '&amp;',
+      '<': '&lt;',
+      '>': '&gt;',
+      '"': '&quot;',
+      "'": '&#39;',
+    };
+    return map[ch] || ch;
+  });
+}
+
+export function formatBytes(bytes: number | null | undefined): string {
+  if (!bytes || bytes <= 0) return '—';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export function formatDateShort(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleDateString('en-NG', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+export function formatDateTime(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString('en-NG', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+const ALLOWED_IMAGE_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+]);
+
+const EXTENSION_MIME_MAP: Record<string, string> = {
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+  gif: 'image/gif',
+};
+
+export interface ImageValidationResult {
+  valid: boolean;
+  error?: string;
+  normalizedType: string;
+}
+
+export function validateImageFile(file: File, maxSizeMb = 5): ImageValidationResult {
+  if (!file || file.size <= 0) {
+    return {
+      valid: false,
+      error: 'The selected image file is empty. Please choose a valid image.',
+      normalizedType: '',
+    };
+  }
+
+  const maxBytes = maxSizeMb * 1024 * 1024;
+  if (file.size > maxBytes) {
+    return {
+      valid: false,
+      error: `Image file is ${formatBytes(file.size)}. Maximum allowed size is ${maxSizeMb} MB.`,
+      normalizedType: '',
+    };
+  }
+
+  const rawType = (file.type || '').trim().toLowerCase();
+  const ext = file.name.split('.').pop()?.trim().toLowerCase() || '';
+  const inferredType = rawType || EXTENSION_MIME_MAP[ext] || '';
+  const normalizedType = inferredType === 'image/jpg' ? 'image/jpeg' : inferredType;
+
+  if (!ALLOWED_IMAGE_MIME_TYPES.has(inferredType) || !normalizedType) {
+    return {
+      valid: false,
+      error: 'Unsupported image format. Please upload a JPG, PNG, WebP, or GIF file.',
+      normalizedType: '',
+    };
+  }
+
+  return { valid: true, normalizedType };
+}
+
+export function generateRandomFourDigitStudentCode(exclude?: Set<string>): string {
+  const getRandomInt = (min: number, maxInclusive: number): number => {
+    const range = maxInclusive - min + 1;
+    if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.getRandomValues === 'function') {
+      const limit = Math.floor(0x100000000 / range) * range;
+      const buf = new Uint32Array(1);
+      let val = 0;
+      do {
+        globalThis.crypto.getRandomValues(buf);
+        val = buf[0];
+      } while (val >= limit);
+      return min + (val % range);
+    }
+    return min + Math.floor(Math.random() * range);
+  };
+
+  for (let i = 0; i < 100; i += 1) {
+    const code = `IGA-${getRandomInt(1000, 9999)}`;
+    if (!exclude || !exclude.has(code)) {
+      return code;
+    }
+  }
+  return `IGA-${getRandomInt(1000, 9999)}`;
+}
+
+const ACCESS_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+export function normalizeStudentAccessCode(raw: string): string {
+  return raw.trim().toUpperCase().replace(/\s+/g, '');
+}
+
+export function isValidStudentAccessCodeFormat(code: string): boolean {
+  return /^IGA-[A-Z0-9]{6}$/.test(normalizeStudentAccessCode(code));
+}
+
+export function generateStudentAccessCode(exclude?: Set<string>): string {
+  const randomChar = (): string => {
+    const len = ACCESS_CODE_ALPHABET.length;
+    if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.getRandomValues === 'function') {
+      const limit = Math.floor(0x100000000 / len) * len;
+      const buf = new Uint32Array(1);
+      let val = 0;
+      do {
+        globalThis.crypto.getRandomValues(buf);
+        val = buf[0];
+      } while (val >= limit);
+      return ACCESS_CODE_ALPHABET[val % len];
+    }
+    return ACCESS_CODE_ALPHABET[Math.floor(Math.random() * len)];
+  };
+
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    let suffix = '';
+    for (let i = 0; i < 6; i += 1) {
+      suffix += randomChar();
+    }
+    const candidate = `IGA-${suffix}`;
+    if (!exclude || !exclude.has(candidate)) {
+      return candidate;
+    }
+  }
+
+  let fallbackSuffix = '';
+  for (let i = 0; i < 6; i += 1) {
+    fallbackSuffix += randomChar();
+  }
+  return `IGA-${fallbackSuffix}`;
+}
+
+export async function sha256Hex(value: string): Promise<string> {
+  if (!globalThis.crypto?.subtle) {
+    throw new Error('Web Crypto SHA-256 is required to hash access codes.');
+  }
+  const encoded = new TextEncoder().encode(value);
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', encoded);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+export async function compressImageFile(file: File, maxDim = 1280, quality = 0.84): Promise<File> {
+  const validation = validateImageFile(file, 25);
+  if (!validation.valid) {
+    throw new Error(validation.error || 'Invalid image file.');
+  }
+
+  // Keep animated GIFs intact so animation frames are preserved
+  if (validation.normalizedType === 'image/gif') {
+    return file.type === 'image/gif' ? file : new File([file], file.name, { type: 'image/gif' });
+  }
+
+  if (typeof document === 'undefined' || typeof Image === 'undefined') {
+    return file.type === validation.normalizedType
+      ? file
+      : new File([file], file.name, { type: validation.normalizedType });
+  }
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Could not decode the selected image file.'));
+      el.src = objectUrl;
+    });
+
+    const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+    if (scale === 1 && file.size <= 1.2 * 1024 * 1024) {
+      return file.type === validation.normalizedType
+        ? file
+        : new File([file], file.name, { type: validation.normalizedType });
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(img.width * scale));
+    canvas.height = Math.max(1, Math.round(img.height * scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      return file.type === validation.normalizedType
+        ? file
+        : new File([file], file.name, { type: validation.normalizedType });
+    }
+
+    const targetMime =
+      validation.normalizedType === 'image/png' || validation.normalizedType === 'image/webp'
+        ? validation.normalizedType
+        : 'image/jpeg';
+    const targetExt =
+      targetMime === 'image/png' ? '.png' : targetMime === 'image/webp' ? '.webp' : '.jpg';
+
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+    const blob = await new Promise<Blob | null>((resolve) => {
+      canvas.toBlob((b) => resolve(b), targetMime, quality);
+    });
+
+    if (!blob) {
+      return file.type === validation.normalizedType
+        ? file
+        : new File([file], file.name, { type: validation.normalizedType });
+    }
+
+    const baseName = file.name.replace(/\.[^.]+$/, '') || 'photo';
+    return new File([blob], `${baseName}${targetExt}`, { type: targetMime });
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+export function sortClassesNatural<T extends { name: string }>(items: T[]): T[] {
+  return [...items].sort((a, b) =>
+    a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' })
+  );
+}
+
+export function printHtmlDocument(html: string): boolean {
+  const iframe = document.createElement('iframe');
+  iframe.style.position = 'fixed';
+  iframe.style.right = '0';
+  iframe.style.bottom = '0';
+  iframe.style.width = '0';
+  iframe.style.height = '0';
+  iframe.style.border = '0';
+  iframe.setAttribute('aria-hidden', 'true');
+  document.body.appendChild(iframe);
+
+  const doc = iframe.contentDocument || iframe.contentWindow?.document;
+  if (!doc || !iframe.contentWindow) {
+    document.body.removeChild(iframe);
+    return false;
+  }
+
+  doc.open();
+  doc.write(html);
+  doc.close();
+
+  const triggerPrint = () => {
+    try {
+      iframe.contentWindow?.focus();
+      iframe.contentWindow?.print();
+    } finally {
+      window.setTimeout(() => {
+        if (iframe.parentNode) {
+          iframe.parentNode.removeChild(iframe);
+        }
+      }, 1500);
+    }
+  };
+
+  const imgs = Array.from(doc.querySelectorAll('img'));
+  if (imgs.length === 0) {
+    window.setTimeout(triggerPrint, 250);
+    return true;
+  }
+
+  let settled = false;
+  const runOnce = () => {
+    if (settled) return;
+    settled = true;
+    window.setTimeout(triggerPrint, 120);
+  };
+
+  const pendingImages = imgs.map(
+    (img) =>
+      new Promise<void>((resolve) => {
+        if (img.complete) {
+          resolve();
+          return;
+        }
+        img.addEventListener('load', () => resolve(), { once: true });
+        img.addEventListener('error', () => resolve(), { once: true });
+      })
+  );
+
+  Promise.all(pendingImages).then(runOnce);
+  window.setTimeout(runOnce, 2500);
+  return true;
+}
+
+
+
+========================================================================================
+FILE: src/lib/studentPortalBridge.ts
+========================================================================================
+import { signInAnonymously, signOut } from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  query,
+  serverTimestamp,
+  setDoc,
+  where,
+  type DocumentData,
+} from 'firebase/firestore';
+import { auth, db, isBlockedPortalEmail } from './firebase';
+import { getSignedStorageUrl } from './portalApi';
+import { isValidStudentAccessCodeFormat, normalizeStudentAccessCode, sha256Hex } from './utils';
+import type {
+  AcademicSession,
+  Announcement,
+  AttendanceRecord,
+  ExamResult,
+  GenderType,
+  ResultPublication,
+  SchoolClass,
+  SchoolEvent,
+  SchoolProfile,
+  StudentPortalBundle,
+  StudentPortalSessionInfo,
+  StudentRecord,
+  StudentType,
+  SubjectRecord,
+  TermName,
+  TimetableEntry,
+} from '../types/portal';
+
+function toIso(val: unknown): string {
+  if (!val) return new Date().toISOString();
+  if (typeof val === 'string') return val;
+  if (
+    typeof val === 'object' &&
+    val !== null &&
+    'toDate' in val &&
+    typeof (val as { toDate: () => Date }).toDate === 'function'
+  ) {
+    return (val as { toDate: () => Date }).toDate().toISOString();
+  }
+  return String(val);
+}
+
+function toOptIso(val: unknown): string | null {
+  if (val == null) return null;
+  return toIso(val);
+}
+
+export function normalizeStudentCodeInput(raw: string): string {
+  return raw.trim().toUpperCase().replace(/\s+/g, '');
+}
+
+/**
+ * Verifies a student's IGA-XXXXXX access code against Firestore's hashed verifier
+ * and mints a server-validated session document at /student_portal_sessions/{auth.uid}.
+ *
+ * Security guarantees:
+ * - Never queries or reads /student_access_secrets directly (Admin-only collection).
+ * - Uses SHA-256 hash lookup on /student_access_verifiers/{codeHash}.
+ * - Firestore Security Rules independently verify both student_access_verifiers/{codeHash}
+ *   and student_access_secrets/{studentId} (status == 'active' and matching code_version)
+ *   before permitting writes to student_portal_sessions/{auth.uid}.
+ */
+export async function verifyStudentAccessCode(input: {
+  studentCode?: string;
+  accessCode: string;
+}): Promise<StudentPortalSessionInfo> {
+  const normalizedAccessCode = normalizeStudentAccessCode(input.accessCode);
+  if (!isValidStudentAccessCodeFormat(normalizedAccessCode)) {
+    throw new Error('Invalid access code format. Access codes follow IGA-XXXXXX (6 characters).');
+  }
+
+  const normalizedStudentCode = input.studentCode
+    ? normalizeStudentCodeInput(input.studentCode)
+    : '';
+
+  let user = auth.currentUser;
+  if (user && isBlockedPortalEmail(user.email)) {
+    await signOut(auth).catch(() => undefined);
+    user = null;
+  }
+
+  if (!user) {
+    const credential = await signInAnonymously(auth);
+    user = credential.user;
+  }
+
+  if (!user || isBlockedPortalEmail(user.email)) {
+    throw new Error('Unable to establish an authenticated student session.');
+  }
+
+  const codeHash = await sha256Hex(normalizedAccessCode);
+  let verifierSnap;
+  try {
+    verifierSnap = await getDoc(doc(db, 'student_access_verifiers', codeHash));
+  } catch (err) {
+    throw new Error(
+      err instanceof Error ? err.message : 'Unable to verify student access code.'
+    );
+  }
+
+  if (!verifierSnap.exists()) {
+    throw new Error('Invalid student access code. Please check with the School Administrator.');
+  }
+
+  const v = verifierSnap.data() as DocumentData;
+  if (v.status !== 'active') {
+    throw new Error('This student access code has been revoked. Contact the School Administrator.');
+  }
+
+  const recordStudentCode = String(v.student_code || '').toUpperCase();
+  if (normalizedStudentCode && recordStudentCode !== normalizedStudentCode) {
+    throw new Error('Student ID does not match the supplied access code.');
+  }
+
+  const studentId = String(v.student_id || '');
+  const sessionId = String(v.session_id || '');
+  const classId = String(v.class_id || '');
+  const codeVersion = Number(v.code_version || 1);
+
+  try {
+    await setDoc(doc(db, 'student_portal_sessions', user.uid), {
+      auth_uid: user.uid,
+      student_id: studentId,
+      student_code: recordStudentCode,
+      session_id: sessionId,
+      class_id: classId,
+      code_hash: codeHash,
+      code_version: codeVersion,
+      verifiedAt: serverTimestamp(),
+    });
+  } catch {
+    throw new Error(
+      'Access code could not be verified. It may have been revoked or replaced.'
+    );
+  }
+
+  return {
+    auth_uid: user.uid,
+    student_id: studentId,
+    student_code: recordStudentCode,
+    session_id: sessionId,
+    class_id: classId,
+    code_hash: codeHash,
+    code_version: codeVersion,
+    verified_at: new Date().toISOString(),
+  };
+}
+
+export async function getActiveStudentPortalSession(): Promise<StudentPortalSessionInfo | null> {
+  const user = auth.currentUser;
+  if (!user || isBlockedPortalEmail(user.email)) return null;
+
+  try {
+    const snap = await getDoc(doc(db, 'student_portal_sessions', user.uid));
+    if (!snap.exists()) return null;
+    const d = snap.data();
+    return {
+      auth_uid: String(d.auth_uid || user.uid),
+      student_id: String(d.student_id || ''),
+      student_code: String(d.student_code || ''),
+      session_id: String(d.session_id || ''),
+      class_id: String(d.class_id || ''),
+      code_hash: String(d.code_hash || ''),
+      code_version: Number(d.code_version || 1),
+      verified_at: toIso(d.verifiedAt),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function signOutStudentPortalSession(): Promise<void> {
+  const user = auth.currentUser;
+  if (user) {
+    await deleteDoc(doc(db, 'student_portal_sessions', user.uid)).catch(() => undefined);
+    await signOut(auth).catch(() => undefined);
+  }
+}
+
+/**
+ * Fetches all scoped data for the authenticated student ONLY:
+ * - School profile & academic session info
+ * - Own student record & class metadata
+ * - Class subjects & class timetable
+ * - Own attendance records
+ * - Published examination results ONLY (where is_published == true & result_publications.is_published == true)
+ * - Session announcements & events
+ */
+export async function fetchStudentPortalBundle(
+  sessionInfo: StudentPortalSessionInfo
+): Promise<StudentPortalBundle> {
+  const [
+    schoolSnap,
+    academicSessionSnap,
+    studentSnap,
+    classSnap,
+    subjectsSnap,
+    publicationsSnap,
+    resultsSnap,
+    attendanceSnap,
+    timetableSnap,
+    announcementsSnap,
+    eventsSnap,
+  ] = await Promise.all([
+    getDoc(doc(db, 'school_profile', 'singleton')),
+    getDoc(doc(db, 'academic_sessions', sessionInfo.session_id)),
+    getDoc(doc(db, 'students', sessionInfo.student_id)),
+    getDoc(doc(db, 'classes', sessionInfo.class_id)),
+    getDocs(
+      query(
+        collection(db, 'subjects'),
+        where('session_id', '==', sessionInfo.session_id),
+        where('class_id', '==', sessionInfo.class_id)
+      )
+    ),
+    getDocs(
+      query(
+        collection(db, 'result_publications'),
+        where('session_id', '==', sessionInfo.session_id),
+        where('class_id', '==', sessionInfo.class_id)
+      )
+    ),
+    getDocs(
+      query(
+        collection(db, 'exam_results'),
+        where('student_id', '==', sessionInfo.student_id),
+        where('is_published', '==', true)
+      )
+    ),
+    getDocs(
+      query(
+        collection(db, 'attendance_records'),
+        where('student_id', '==', sessionInfo.student_id)
+      )
+    ),
+    getDocs(
+      query(
+        collection(db, 'timetable_entries'),
+        where('session_id', '==', sessionInfo.session_id),
+        where('class_id', '==', sessionInfo.class_id)
+      )
+    ),
+    getDocs(
+      query(
+        collection(db, 'announcements'),
+        where('session_id', '==', sessionInfo.session_id)
+      )
+    ),
+    getDocs(
+      query(
+        collection(db, 'events'),
+        where('session_id', '==', sessionInfo.session_id)
+      )
+    ),
+  ]);
+
+  if (!studentSnap.exists()) {
+    throw new Error('Student profile record was not found.');
+  }
+
+  const sd = studentSnap.data();
+  const resolvedStudentPhotoUrl =
+    (await getSignedStorageUrl('student-photos', sd.photo_path as string | null | undefined)) ||
+    (typeof sd.photo_url === 'string' && sd.photo_url.startsWith('https://') ? sd.photo_url : null);
+
+  const schoolClass: SchoolClass | null = classSnap.exists()
+    ? {
+        id: classSnap.id,
+        session_id: String(classSnap.data().session_id || ''),
+        name: String(classSnap.data().name || ''),
+        teacher_name: String(classSnap.data().teacher_name || ''),
+        created_by: (classSnap.data().created_by as string | null) ?? null,
+        created_at: toIso(classSnap.data().createdAt),
+      }
+    : null;
+
+  const student: StudentRecord = {
+    id: studentSnap.id,
+    student_code: String(sd.student_code || ''),
+    session_id: String(sd.session_id || ''),
+    class_id: String(sd.class_id || ''),
+    class_name: schoolClass?.name || undefined,
+    full_name: String(sd.full_name || ''),
+    gender: (sd.gender as GenderType) || 'Not specified',
+    student_type: (sd.student_type as StudentType) || 'Day Student',
+    parent_phone: String(sd.parent_phone || ''),
+    photo_path: (sd.photo_path as string | null) ?? null,
+    photo_url: resolvedStudentPhotoUrl,
+    created_at: toIso(sd.createdAt),
+  };
+
+  const schoolProfile: SchoolProfile | null = schoolSnap.exists()
+    ? {
+        id: 1,
+        name: String(schoolSnap.data().name || 'Indomitable Genius Academy'),
+        motto: String(schoolSnap.data().motto || ''),
+        address: String(schoolSnap.data().address || ''),
+        phone: String(schoolSnap.data().phone || ''),
+        email: String(schoolSnap.data().email || ''),
+        about: String(schoolSnap.data().about || ''),
+        updated_at: toIso(schoolSnap.data().updatedAt),
+      }
+    : null;
+
+  const academicSession: AcademicSession | null = academicSessionSnap.exists()
+    ? {
+        id: academicSessionSnap.id,
+        name: String(academicSessionSnap.data().name || ''),
+        active_term: (academicSessionSnap.data().active_term as TermName) || 'First Term',
+        is_active: Boolean(academicSessionSnap.data().is_active),
+        archived_at: toOptIso(academicSessionSnap.data().archived_at),
+        created_at: toIso(academicSessionSnap.data().createdAt),
+      }
+    : null;
+
+  const subjects: SubjectRecord[] = subjectsSnap.docs
+    .map((d) => ({
+      id: d.id,
+      session_id: String(d.data().session_id || ''),
+      class_id: String(d.data().class_id || ''),
+      name: String(d.data().name || ''),
+      teachers: Array.isArray(d.data().teachers) ? d.data().teachers.map(String) : [],
+      created_at: toIso(d.data().createdAt),
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+  const subjectMap = new Map(subjects.map((s) => [s.id, s.name]));
+
+  const resultPublications: ResultPublication[] = publicationsSnap.docs.map((d) => ({
+    id: d.id,
+    session_id: String(d.data().session_id || ''),
+    term: d.data().term as TermName,
+    class_id: String(d.data().class_id || ''),
+    is_published: Boolean(d.data().is_published),
+    published_by: String(d.data().published_by || ''),
+    published_by_name: String(d.data().published_by_name || ''),
+    published_at: toOptIso(d.data().published_at),
+    updated_at: toIso(d.data().updatedAt),
+  }));
+
+  const publishedTermsSet = new Set(
+    resultPublications.filter((p) => p.is_published).map((p) => `${p.session_id}:${p.term}:${p.class_id}`)
+  );
+
+  const publishedExamResults: Array<ExamResult & { subject_name: string }> = resultsSnap.docs
+    .map((d) => {
+      const r = d.data();
+      return {
+        id: d.id,
+        session_id: String(r.session_id || ''),
+        term: r.term as TermName,
+        class_id: String(r.class_id || ''),
+        subject_id: String(r.subject_id || ''),
+        student_id: String(r.student_id || ''),
+        test_score: Number(r.test_score || 0),
+        exam_score: Number(r.exam_score || 0),
+        total_score: Number(r.total_score || 0),
+        grade: String(r.grade || 'F'),
+        is_published: Boolean(r.is_published),
+        published_at: toOptIso(r.published_at),
+        published_by: (r.published_by as string | null) ?? null,
+        updated_at: toIso(r.updatedAt),
+        subject_name: subjectMap.get(String(r.subject_id || '')) || 'Subject',
+      };
+    })
+    .filter(
+      (r) =>
+        r.is_published &&
+        r.session_id === sessionInfo.session_id &&
+        publishedTermsSet.has(`${r.session_id}:${r.term}:${r.class_id}`)
+    );
+
+  const attendance: AttendanceRecord[] = attendanceSnap.docs
+    .map((d) => ({
+      id: d.id,
+      session_id: String(d.data().session_id || ''),
+      term: d.data().term as TermName,
+      class_id: String(d.data().class_id || ''),
+      student_id: String(d.data().student_id || ''),
+      attendance_date: String(d.data().attendance_date || ''),
+      status: d.data().status as 'Present' | 'Absent',
+    }))
+    .filter((a) => a.session_id === sessionInfo.session_id)
+    .sort((a, b) => b.attendance_date.localeCompare(a.attendance_date));
+
+  const timetable: TimetableEntry[] = timetableSnap.docs.map((d) => ({
+    id: d.id,
+    session_id: String(d.data().session_id || ''),
+    class_id: String(d.data().class_id || ''),
+    day_of_week: d.data().day_of_week as TimetableEntry['day_of_week'],
+    period_time: String(d.data().period_time || ''),
+    subject_name: String(d.data().subject_name || ''),
+    teacher_name: String(d.data().teacher_name || ''),
+  }));
+
+  const announcements: Announcement[] = announcementsSnap.docs
+    .map((d) => ({
+      id: d.id,
+      session_id: String(d.data().session_id || ''),
+      title: String(d.data().title || ''),
+      body: String(d.data().body || ''),
+      created_at: toIso(d.data().createdAt),
+    }))
+    .sort((a, b) => b.created_at.localeCompare(a.created_at));
+
+  const events: SchoolEvent[] = (
+    await Promise.all(
+      eventsSnap.docs.map(async (d) => {
+        const ev = d.data();
+        const imagePath = (ev.image_path as string | null) ?? null;
+        const storedUrl =
+          typeof ev.image_url === 'string' && ev.image_url.startsWith('https://')
+            ? ev.image_url
+            : null;
+        return {
+          id: d.id,
+          session_id: String(ev.session_id || ''),
+          title: String(ev.title || ''),
+          event_date: String(ev.event_date || ''),
+          location: String(ev.location || ''),
+          description: String(ev.description || ''),
+          image_path: imagePath,
+          image_url: (await getSignedStorageUrl('event-photos', imagePath)) || storedUrl || null,
+          image_name: (ev.image_name as string | null) ?? null,
+          image_content_type: (ev.image_content_type as string | null) ?? null,
+          image_size: typeof ev.image_size === 'number' ? ev.image_size : null,
+          image_updated_at: (ev.image_updated_at as string | null) ?? null,
+        };
+      })
+    )
+  ).sort((a, b) => a.event_date.localeCompare(b.event_date));
+
+  return {
+    sessionInfo,
+    schoolProfile,
+    academicSession,
+    student,
+    schoolClass,
+    subjects,
+    resultPublications,
+    publishedExamResults,
+    attendance,
+    timetable,
+    announcements,
+    events,
+  };
+}
+
+
+========================================================================================
+FILE: src/types/portal.ts
+========================================================================================
+export type UserRole = 'admin' | 'staff';
+export type UserStatus = 'pending' | 'approved' | 'rejected' | 'deactivated';
+export type TermName = 'First Term' | 'Second Term' | 'Third Term';
+export type StudentType = 'Day Student' | 'Boarder';
+export type GenderType = 'Not specified' | 'Female' | 'Male';
+
+export type NavPageId =
+  | 'home'
+  | 'school'
+  | 'administration'
+  | 'students'
+  | 'staff'
+  | 'classes'
+  | 'subjects'
+  | 'timetable'
+  | 'sessions'
+  | 'exams'
+  | 'attendance'
+  | 'idcards'
+  | 'documents'
+  | 'audit'
+  | 'announcements'
+  | 'events'
+  | 'reports'
+  | 'pdf'
+  | 'notifications'
+  | 'student_codes'
+  | 'settings';
+
+export interface Profile {
+  id: string;
+  staff_code: string;
+  full_name: string;
+  email: string;
+  role: UserRole;
+  department: string;
+  phone: string;
+  status: UserStatus;
+  photo_path: string | null;
+  photo_url?: string | null;
+  created_at: string;
+}
+
+export interface SchoolProfile {
+  id: number;
+  name: string;
+  motto: string;
+  address: string;
+  phone: string;
+  email: string;
+  about: string;
+  updated_at: string;
+}
+
+export interface LeadershipProfile {
+  id: string;
+  role_title: string;
+  display_order: number;
+  full_name: string;
+  subtitle: string;
+  bio: string;
+  photo_path: string | null;
+  photo_url?: string | null;
+  photo_name?: string | null;
+  photo_content_type?: string | null;
+  photo_size?: number | null;
+  photo_updated_at?: string | null;
+}
+
+export interface AcademicSession {
+  id: string;
+  name: string;
+  active_term: TermName;
+  is_active: boolean;
+  archived_at: string | null;
+  created_at: string;
+}
+
+export interface SchoolClass {
+  id: string;
+  session_id: string;
+  name: string;
+  teacher_name: string;
+  created_by: string | null;
+  created_at: string;
+  passcode?: string;
+}
+
+export interface StudentRecord {
+  id: string;
+  student_code: string;
+  session_id: string;
+  class_id: string;
+  class_name?: string;
+  full_name: string;
+  gender: GenderType;
+  student_type: StudentType;
+  parent_phone: string;
+  photo_path: string | null;
+  photo_url?: string | null;
+  created_at: string;
+}
+
+export interface SubjectRecord {
+  id: string;
+  session_id: string;
+  class_id: string;
+  name: string;
+  teachers: string[];
+  created_at: string;
+}
+
+export interface ExamResult {
+  id: string;
+  session_id: string;
+  term: TermName;
+  class_id: string;
+  subject_id: string;
+  student_id: string;
+  test_score: number;
+  exam_score: number;
+  total_score: number;
+  grade: string;
+  is_published?: boolean;
+  published_at?: string | null;
+  published_by?: string | null;
+  updated_at: string;
+}
+
+export type StudentAccessCodeStatus = 'active' | 'revoked';
+
+export interface StudentAccessSecret {
+  student_id: string;
+  student_code: string;
+  session_id: string;
+  class_id: string;
+  access_code: string;
+  code_hash: string;
+  code_version: number;
+  status: StudentAccessCodeStatus;
+  created_at: string;
+  updated_at: string;
+  revoked_at: string | null;
+}
+
+export interface ResultPublication {
+  id: string;
+  session_id: string;
+  term: TermName;
+  class_id: string;
+  is_published: boolean;
+  published_by: string;
+  published_by_name: string;
+  published_at: string | null;
+  updated_at: string;
+}
+
+export interface StudentPortalSessionInfo {
+  auth_uid: string;
+  student_id: string;
+  student_code: string;
+  session_id: string;
+  class_id: string;
+  code_hash: string;
+  code_version: number;
+  verified_at: string;
+}
+
+export interface StudentPortalBundle {
+  sessionInfo: StudentPortalSessionInfo;
+  schoolProfile: SchoolProfile | null;
+  academicSession: AcademicSession | null;
+  student: StudentRecord;
+  schoolClass: SchoolClass | null;
+  subjects: SubjectRecord[];
+  resultPublications: ResultPublication[];
+  publishedExamResults: Array<ExamResult & { subject_name: string }>;
+  attendance: AttendanceRecord[];
+  timetable: TimetableEntry[];
+  announcements: Announcement[];
+  events: SchoolEvent[];
+}
+
+export interface AttendanceRecord {
+  id: string;
+  session_id: string;
+  term: TermName;
+  class_id: string;
+  student_id: string;
+  attendance_date: string;
+  status: 'Present' | 'Absent';
+}
+
+export interface TimetableEntry {
+  id: string;
+  session_id: string;
+  class_id: string;
+  day_of_week: 'Monday' | 'Tuesday' | 'Wednesday' | 'Thursday' | 'Friday';
+  period_time: string;
+  subject_name: string;
+  teacher_name: string;
+}
+
+export interface Announcement {
+  id: string;
+  session_id: string;
+  title: string;
+  body: string;
+  created_at: string;
+}
+
+export interface SchoolEvent {
+  id: string;
+  session_id: string;
+  title: string;
+  event_date: string;
+  location: string;
+  description: string;
+  image_path: string | null;
+  image_url?: string | null;
+  image_name?: string | null;
+  image_content_type?: string | null;
+  image_size?: number | null;
+  image_updated_at?: string | null;
+}
+
+export interface GalleryPhoto {
+  id: string;
+  caption: string;
+  image_path: string;
+  image_url?: string | null;
+  created_at: string;
+}
+
+export interface DocumentItem {
+  id: string;
+  title: string;
+  category: string;
+  storage_path: string | null;
+  external_url: string | null;
+  file_name: string | null;
+  file_size: number | null;
+  mime_type: string | null;
+  created_at: string;
+}
+
+export interface PortalNotification {
+  id: string;
+  session_id: string | null;
+  title: string;
+  body: string;
+  type: 'info' | 'notice' | 'event' | 'timetable' | 'hostel' | 'security';
+  created_at: string;
+  read?: boolean;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  actor_name: string;
+  actor_role: string;
+  action: string;
+  details: string;
+  created_at: string;
+}
+
+
+========================================================================================
+FILE: server.ts
+========================================================================================
+import express from 'express';
+import path from 'node:path';
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import dotenv from 'dotenv';
+
+dotenv.config();
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT || 3000);
+
+function readFirebaseConfig() {
+  try {
+    const configPath = path.resolve(__dirname, 'firebase-applet-config.json');
+    if (fs.existsSync(configPath)) {
+      const raw = JSON.parse(fs.readFileSync(configPath, 'utf8')) as {
+        projectId?: string;
+        firestoreDatabaseId?: string;
+        storageBucket?: string;
+      };
+      return raw;
+    }
+  } catch {
+    // Ignore config read issues
+  }
+  return null;
+}
+
+async function startServer() {
+  const app = express();
+  app.use(express.json({ limit: '1mb' }));
+
+  app.get('/api/health', (_req, res) => {
+    const fb = readFirebaseConfig();
+    const firebaseConfigured = Boolean(fb?.projectId && fb?.firestoreDatabaseId);
+    res.json({
+      status: 'ok',
+      firebaseConfigured,
+      projectId: fb?.projectId || null,
+      firestoreDatabaseId: fb?.firestoreDatabaseId || null,
+      storageBucket: fb?.storageBucket || null,
+      backend: 'firebase',
+    });
+  });
+
+  const isProd =
+    process.env.NODE_ENV === 'production' &&
+    fs.existsSync(path.resolve(__dirname, 'dist', 'index.html'));
+
+  if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`IGA School Management Portal running on http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});
+
+
+========================================================================================
+FILE: firebase-applet-config.json
+========================================================================================
+{
+  "projectId": "ultimate-cortex-d01dl",
+  "appId": "1:1067367031358:web:b9c668e311de77b1e4276f",
+  "apiKey": "AIzaSyCHzwuqWnHY2o9zfPP2T5LWIy9k9liHpnw",
+  "authDomain": "ultimate-cortex-d01dl.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-remixremixremixi-4d4a2194-f9e5-42ef-bb92-5d9dccdd3e0f",
+  "storageBucket": "ultimate-cortex-d01dl.firebasestorage.app",
+  "messagingSenderId": "1067367031358",
+  "measurementId": "",
+  "oAuthClientId": "1067367031358-ggsli5fm27tagl4mejbm09bc8m3kka23.apps.googleusercontent.com",
+  "recaptchaSiteKey": ""
+}
+
+========================================================================================
+FILE: firebase-blueprint.json
+========================================================================================
+{
+  "entities": {
+    "SchoolProfile": {
+      "title": "SchoolProfile",
+      "description": "Singleton institutional identity and contact details for Indomitable Genius Academy.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "number", "description": "Always 1 for singleton compatibility." },
+        "name": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "motto": { "type": "string", "maxLength": 240 },
+        "address": { "type": "string", "maxLength": 300 },
+        "phone": { "type": "string", "maxLength": 60 },
+        "email": { "type": "string", "maxLength": 160 },
+        "about": { "type": "string", "maxLength": 3000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "motto", "address", "phone", "email", "about", "updatedAt"]
+    },
+    "CountersDoc": {
+      "title": "CountersDoc",
+      "description": "Atomic sequential registration counters (metadata/counters).",
+      "type": "object",
+      "properties": {
+        "last_student_num": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["last_student_num", "updatedAt"]
+    },
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Trusted marker document confirming the sole verified school administrator UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "Profile": {
+      "title": "Profile",
+      "description": "Private authenticated staff/admin profile containing PII (owner + admin only).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "staff_code": { "type": "string", "minLength": 5, "maxLength": 32, "pattern": "^IGA-(ADMIN|STAFF)-[0-9A-Z]{3,8}$" },
+        "full_name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "role": { "type": "string", "enum": ["admin", "staff"] },
+        "department": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "deactivated"] },
+        "photo_path": { "type": "string", "maxLength": 300 },
+        "photo_url": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "staff_code", "full_name", "email", "role", "department", "phone", "status", "createdAt", "updatedAt"]
+    },
+    "StaffDirectoryEntry": {
+      "title": "StaffDirectoryEntry",
+      "description": "PII-free staff card visible to approved faculty (no email or phone).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "staff_code": { "type": "string", "minLength": 5, "maxLength": 32, "pattern": "^IGA-(ADMIN|STAFF)-[0-9A-Z]{3,8}$" },
+        "full_name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["admin", "staff"] },
+        "department": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "deactivated"] },
+        "photo_path": { "type": "string", "maxLength": 300 },
+        "photo_url": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "staff_code", "full_name", "role", "department", "status", "createdAt", "updatedAt"]
+    },
+    "LeadershipProfile": {
+      "title": "LeadershipProfile",
+      "description": "Executive leadership directory featuring Proprietor and senior academy officers.",
+      "type": "object",
+      "properties": {
+        "role_title": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "display_order": { "type": "number" },
+        "full_name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "subtitle": { "type": "string", "maxLength": 160 },
+        "bio": { "type": "string", "maxLength": 2000 },
+        "photo_path": { "type": "string", "maxLength": 300 },
+        "photo_url": { "type": "string", "maxLength": 1000 },
+        "photo_name": { "type": "string", "maxLength": 255 },
+        "photo_content_type": { "type": "string", "maxLength": 100 },
+        "photo_size": { "type": "number" },
+        "photo_updated_at": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["role_title", "display_order", "full_name", "subtitle", "bio", "createdAt", "updatedAt"]
+    },
+    "AcademicSession": {
+      "title": "AcademicSession",
+      "description": "Academic year & active term state; archived sessions become strictly immutable.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 9, "maxLength": 9, "pattern": "^[0-9]{4}/[0-9]{4}$" },
+        "active_term": { "type": "string", "enum": ["First Term", "Second Term", "Third Term"] },
+        "is_active": { "type": "boolean" },
+        "archived_at": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "active_term", "is_active", "createdAt", "updatedAt"]
+    },
+    "SchoolClass": {
+      "title": "SchoolClass",
+      "description": "Class register record scoped to an academic session.",
+      "type": "object",
+      "properties": {
+        "session_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "teacher_name": { "type": "string", "maxLength": 120 },
+        "created_by": { "type": "string", "maxLength": 128 },
+        "passcode_version": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["session_id", "name", "teacher_name", "created_by", "passcode_version", "createdAt", "updatedAt"]
+    },
+    "ClassAccessSecret": {
+      "title": "ClassAccessSecret",
+      "description": "Admin-only passcode secret for each class; verified server-side by rules without client reads.",
+      "type": "object",
+      "properties": {
+        "class_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "passcode": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "passcode_version": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["class_id", "passcode", "passcode_version", "updatedAt"]
+    },
+    "StaffClassAccess": {
+      "title": "StaffClassAccess",
+      "description": "Per-staff class unlock authorization granted only after matching the class passcode.",
+      "type": "object",
+      "properties": {
+        "staff_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "class_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "passcode_attempt": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "passcode_version": { "type": "number" },
+        "unlockedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["staff_id", "class_id", "passcode_attempt", "passcode_version", "unlockedAt"]
+    },
+    "StudentRecord": {
+      "title": "StudentRecord",
+      "description": "Enrolled student record scoped to session and class.",
+      "type": "object",
+      "properties": {
+        "student_code": { "type": "string", "minLength": 5, "maxLength": 24, "pattern": "^IGA-[0-9]{4,7}$" },
+        "session_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "class_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "full_name": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "gender": { "type": "string", "enum": ["Not specified", "Female", "Male"] },
+        "student_type": { "type": "string", "enum": ["Day Student", "Boarder"] },
+        "parent_phone": { "type": "string", "maxLength": 40 },
+        "photo_path": { "type": "string", "maxLength": 300 },
+        "photo_url": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["student_code", "session_id", "class_id", "full_name", "gender", "student_type", "parent_phone", "createdAt", "updatedAt"]
+    },
+    "StudentCodeClaim": {
+      "title": "StudentCodeClaim",
+      "description": "Unique index claim preventing duplicate random 4-digit IGA student codes.",
+      "type": "object",
+      "properties": {
+        "student_code": { "type": "string", "minLength": 8, "maxLength": 8, "pattern": "^IGA-[1-9][0-9]{3}$" },
+        "student_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "session_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["student_code", "student_id", "session_id", "createdAt"]
+    },
+    "SubjectRecord": {
+      "title": "SubjectRecord",
+      "description": "Academic subject assigned to a class.",
+      "type": "object",
+      "properties": {
+        "session_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "class_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "teachers": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["session_id", "class_id", "name", "teachers", "createdAt", "updatedAt"]
+    },
+    "ExamResult": {
+      "title": "ExamResult",
+      "description": "Continuous Assessment (0-30) + Examination (0-70) result for a student.",
+      "type": "object",
+      "properties": {
+        "session_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "term": { "type": "string", "enum": ["First Term", "Second Term", "Third Term"] },
+        "class_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subject_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "student_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "test_score": { "type": "number" },
+        "exam_score": { "type": "number" },
+        "total_score": { "type": "number" },
+        "grade": { "type": "string", "enum": ["A", "B", "C", "D", "E", "F"] },
+        "is_published": { "type": "boolean" },
+        "published_at": { "type": "string", "format": "date-time" },
+        "published_by": { "type": "string", "maxLength": 128 },
+        "updated_by": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["session_id", "term", "class_id", "subject_id", "student_id", "test_score", "exam_score", "total_score", "grade", "updated_by", "updatedAt"]
+    },
+    "StudentAccessSecret": {
+      "title": "StudentAccessSecret",
+      "description": "Admin-only vault storing each student's unique IGA-XXXXXX Student Portal access code, SHA-256 hash, version, and active/revoked status.",
+      "type": "object",
+      "properties": {
+        "student_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "student_code": { "type": "string", "minLength": 5, "maxLength": 24, "pattern": "^IGA-[0-9]{4,7}$" },
+        "session_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "class_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "access_code": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^IGA-[A-Z0-9]{6}$" },
+        "code_hash": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
+        "code_version": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "revoked"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "revokedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["student_id", "student_code", "session_id", "class_id", "access_code", "code_hash", "code_version", "status", "createdAt", "updatedAt"]
+    },
+    "StudentAccessVerifier": {
+      "title": "StudentAccessVerifier",
+      "description": "Hash-keyed verification lookup allowing single-document verification of an IGA-XXXXXX access code without exposing plaintext codes or allowing list queries.",
+      "type": "object",
+      "properties": {
+        "code_hash": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
+        "student_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "student_code": { "type": "string", "minLength": 5, "maxLength": 24, "pattern": "^IGA-[0-9]{4,7}$" },
+        "session_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "class_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code_version": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "revoked"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code_hash", "student_id", "student_code", "session_id", "class_id", "code_version", "status", "updatedAt"]
+    },
+    "StudentPortalSession": {
+      "title": "StudentPortalSession",
+      "description": "Verified Student Portal session binding one Firebase Auth UID strictly to a single student record after backend rule verification.",
+      "type": "object",
+      "properties": {
+        "auth_uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "student_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "student_code": { "type": "string", "minLength": 5, "maxLength": 24, "pattern": "^IGA-[0-9]{4,7}$" },
+        "session_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "class_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code_hash": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
+        "code_version": { "type": "number" },
+        "verifiedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["auth_uid", "student_id", "student_code", "session_id", "class_id", "code_hash", "code_version", "verifiedAt"]
+    },
+    "ResultPublication": {
+      "title": "ResultPublication",
+      "description": "Administrator-controlled release state gating student visibility of term exam results per class.",
+      "type": "object",
+      "properties": {
+        "session_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "term": { "type": "string", "enum": ["First Term", "Second Term", "Third Term"] },
+        "class_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "is_published": { "type": "boolean" },
+        "published_by": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "published_by_name": { "type": "string", "maxLength": 120 },
+        "published_at": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["session_id", "term", "class_id", "is_published", "published_by", "published_by_name", "updatedAt"]
+    },
+    "AttendanceRecord": {
+      "title": "AttendanceRecord",
+      "description": "Daily class attendance entry.",
+      "type": "object",
+      "properties": {
+        "session_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "term": { "type": "string", "enum": ["First Term", "Second Term", "Third Term"] },
+        "class_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "student_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "attendance_date": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "status": { "type": "string", "enum": ["Present", "Absent"] },
+        "recorded_by": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["session_id", "term", "class_id", "student_id", "attendance_date", "status", "recorded_by", "updatedAt"]
+    },
+    "TimetableEntry": {
+      "title": "TimetableEntry",
+      "description": "Monday-to-Friday class lesson schedule item.",
+      "type": "object",
+      "properties": {
+        "session_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "class_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "day_of_week": { "type": "string", "enum": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"] },
+        "period_time": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "subject_name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "teacher_name": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["session_id", "class_id", "day_of_week", "period_time", "subject_name", "teacher_name", "createdAt", "updatedAt"]
+    },
+    "Hostel": {
+      "title": "Hostel",
+      "description": "Boarding hostel residence building.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "gender_restriction": { "type": "string", "enum": ["Male", "Female", "Mixed"] },
+        "warden_name": { "type": "string", "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "gender_restriction", "warden_name", "description", "createdAt", "updatedAt"]
+    },
+    "HostelRoom": {
+      "title": "HostelRoom",
+      "description": "Dormitory room inside a hostel.",
+      "type": "object",
+      "properties": {
+        "hostel_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "room_number": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "floor_label": { "type": "string", "maxLength": 60 },
+        "bed_capacity": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["hostel_id", "room_number", "floor_label", "bed_capacity", "createdAt", "updatedAt"]
+    },
+    "HostelAllocation": {
+      "title": "HostelAllocation",
+      "description": "Session-scoped bed allocation for a boarder student.",
+      "type": "object",
+      "properties": {
+        "session_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "student_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "hostel_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "room_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "bed_label": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "allocatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["session_id", "student_id", "hostel_id", "room_id", "bed_label", "allocatedAt"]
+    },
+    "HostelAttendance": {
+      "title": "HostelAttendance",
+      "description": "Boarder morning/evening hostel roll call record.",
+      "type": "object",
+      "properties": {
+        "session_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "student_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "roll_date": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "session_slot": { "type": "string", "enum": ["Morning Roll Call", "Evening Roll Call"] },
+        "status": { "type": "string", "enum": ["Present", "Absent", "On Leave"] },
+        "notes": { "type": "string", "maxLength": 300 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["session_id", "student_id", "roll_date", "session_slot", "status", "notes", "updatedAt"]
+    },
+    "HostelPermission": {
+      "title": "HostelPermission",
+      "description": "Boarder exeat/leave authorization and return tracking.",
+      "type": "object",
+      "properties": {
+        "session_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "student_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reason": { "type": "string", "minLength": 2, "maxLength": 300 },
+        "destination": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "departure_at": { "type": "string", "minLength": 10, "maxLength": 40 },
+        "expected_return_at": { "type": "string", "minLength": 10, "maxLength": 40 },
+        "returned_at": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["Approved", "Returned", "Overdue"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["session_id", "student_id", "reason", "destination", "departure_at", "expected_return_at", "status", "createdAt", "updatedAt"]
+    },
+    "HostelVisitor": {
+      "title": "HostelVisitor",
+      "description": "Hostel visitor sign-in/sign-out log.",
+      "type": "object",
+      "properties": {
+        "session_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "student_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "visitor_name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "relationship": { "type": "string", "maxLength": 80 },
+        "visitor_phone": { "type": "string", "maxLength": 40 },
+        "purpose": { "type": "string", "maxLength": 300 },
+        "checkInAt": { "type": "string", "format": "date-time" },
+        "check_out_at": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["session_id", "student_id", "visitor_name", "relationship", "visitor_phone", "purpose", "checkInAt", "updatedAt"]
+    },
+    "Announcement": {
+      "title": "Announcement",
+      "description": "Official session announcement.",
+      "type": "object",
+      "properties": {
+        "session_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "body": { "type": "string", "minLength": 2, "maxLength": 3000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["session_id", "title", "body", "createdAt"]
+    },
+    "SchoolEvent": {
+      "title": "SchoolEvent",
+      "description": "Calendar event scoped to an academic session.",
+      "type": "object",
+      "properties": {
+        "session_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "event_date": { "type": "string", "minLength": 10, "maxLength": 40 },
+        "location": { "type": "string", "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "image_path": { "type": "string", "maxLength": 300 },
+        "image_url": { "type": "string", "maxLength": 1000 },
+        "image_name": { "type": "string", "maxLength": 255 },
+        "image_content_type": { "type": "string", "maxLength": 100 },
+        "image_size": { "type": "number" },
+        "image_updated_at": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["session_id", "title", "event_date", "location", "description", "createdAt", "updatedAt"]
+    },
+    "GalleryPhoto": {
+      "title": "GalleryPhoto",
+      "description": "Academy campus gallery image metadata.",
+      "type": "object",
+      "properties": {
+        "caption": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "image_path": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["caption", "image_path", "createdAt"]
+    },
+    "DocumentItem": {
+      "title": "DocumentItem",
+      "description": "Official school circular, syllabus, or policy in Document Centre.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "category": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "storage_path": { "type": "string", "maxLength": 300 },
+        "external_url": { "type": "string", "maxLength": 500 },
+        "file_name": { "type": "string", "maxLength": 255 },
+        "file_size": { "type": "number" },
+        "mime_type": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "category", "createdAt"]
+    },
+    "PortalNotification": {
+      "title": "PortalNotification",
+      "description": "Portal-wide activity/alert notification.",
+      "type": "object",
+      "properties": {
+        "session_id": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "type": { "type": "string", "enum": ["info", "notice", "event", "timetable", "hostel", "security"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "body", "type", "createdAt"]
+    },
+    "NotificationRead": {
+      "title": "NotificationRead",
+      "description": "Per-user read receipt for portal notifications.",
+      "type": "object",
+      "properties": {
+        "notification_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "user_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "readAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["notification_id", "user_id", "readAt"]
+    },
+    "AuditLogEntry": {
+      "title": "AuditLogEntry",
+      "description": "Immutable append-only activity audit trail readable strictly by admin.",
+      "type": "object",
+      "properties": {
+        "actor_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actor_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "actor_role": { "type": "string", "enum": ["admin", "staff"] },
+        "action": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "details": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actor_id", "actor_name", "actor_role", "action", "details", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/school_profile/{docId}": {
+      "schema": { "$ref": "#/entities/SchoolProfile" },
+      "description": "Singleton school identity document (docId == 'singleton')."
+    },
+    "/metadata/{counterId}": {
+      "schema": { "$ref": "#/entities/CountersDoc" },
+      "description": "Atomic sequential ID generator state (counterId == 'counters')."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminMarker" },
+      "description": "Trusted administrator marker document."
+    },
+    "/profiles/{uid}": {
+      "schema": { "$ref": "#/entities/Profile" },
+      "description": "Authenticated user account profiles (PII protected: owner or admin only)."
+    },
+    "/staff_directory/{uid}": {
+      "schema": { "$ref": "#/entities/StaffDirectoryEntry" },
+      "description": "Non-PII staff cards for approved faculty viewing."
+    },
+    "/leadership_profiles/{leaderId}": {
+      "schema": { "$ref": "#/entities/LeadershipProfile" },
+      "description": "Proprietor and senior academy officers."
+    },
+    "/academic_sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/AcademicSession" },
+      "description": "Academic sessions and term control."
+    },
+    "/classes/{classId}": {
+      "schema": { "$ref": "#/entities/SchoolClass" },
+      "description": "Class registers per session."
+    },
+    "/class_access_secrets/{classId}": {
+      "schema": { "$ref": "#/entities/ClassAccessSecret" },
+      "description": "Admin-only class passcode secrets."
+    },
+    "/staff_class_access/{accessId}": {
+      "schema": { "$ref": "#/entities/StaffClassAccess" },
+      "description": "Verified staff unlock grants keyed by {staffId}_{classId}."
+    },
+    "/students/{studentId}": {
+      "schema": { "$ref": "#/entities/StudentRecord" },
+      "description": "Enrolled students per session and class."
+    },
+    "/student_codes/{studentCode}": {
+      "schema": { "$ref": "#/entities/StudentCodeClaim" },
+      "description": "Unique index claims guaranteeing no duplicate random 4-digit IGA-XXXX student IDs."
+    },
+    "/subjects/{subjectId}": {
+      "schema": { "$ref": "#/entities/SubjectRecord" },
+      "description": "Subjects per class."
+    },
+    "/exam_results/{resultId}": {
+      "schema": { "$ref": "#/entities/ExamResult" },
+      "description": "CA + Exam scores per term/class/subject/student (student-visible only when is_published == true)."
+    },
+    "/result_publications/{pubId}": {
+      "schema": { "$ref": "#/entities/ResultPublication" },
+      "description": "Administrator result release status keyed by {sessionId}_{termKey}_{classId}."
+    },
+    "/student_access_secrets/{studentId}": {
+      "schema": { "$ref": "#/entities/StudentAccessSecret" },
+      "description": "Admin-only vault containing student IGA-XXXXXX portal access codes."
+    },
+    "/student_access_verifiers/{codeHash}": {
+      "schema": { "$ref": "#/entities/StudentAccessVerifier" },
+      "description": "Non-listable SHA-256 hash verification documents for student access codes."
+    },
+    "/student_portal_sessions/{authUid}": {
+      "schema": { "$ref": "#/entities/StudentPortalSession" },
+      "description": "Verified Student Portal sessions keyed by Firebase Auth UID."
+    },
+    "/attendance_records/{attendanceId}": {
+      "schema": { "$ref": "#/entities/AttendanceRecord" },
+      "description": "Daily class attendance logs."
+    },
+    "/timetable_entries/{entryId}": {
+      "schema": { "$ref": "#/entities/TimetableEntry" },
+      "description": "Weekly Monday-Friday class schedule."
+    },
+    "/hostels/{hostelId}": {
+      "schema": { "$ref": "#/entities/Hostel" },
+      "description": "Boarding hostel buildings."
+    },
+    "/hostel_rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/HostelRoom" },
+      "description": "Hostel rooms & capacities."
+    },
+    "/hostel_allocations/{allocationId}": {
+      "schema": { "$ref": "#/entities/HostelAllocation" },
+      "description": "Session boarder bed allocations."
+    },
+    "/hostel_attendance/{rollId}": {
+      "schema": { "$ref": "#/entities/HostelAttendance" },
+      "description": "Morning and evening hostel roll calls."
+    },
+    "/hostel_permissions/{permissionId}": {
+      "schema": { "$ref": "#/entities/HostelPermission" },
+      "description": "Boarder exeat permissions."
+    },
+    "/hostel_visitors/{visitorId}": {
+      "schema": { "$ref": "#/entities/HostelVisitor" },
+      "description": "Hostel visitor sign-in/out records."
+    },
+    "/announcements/{announcementId}": {
+      "schema": { "$ref": "#/entities/Announcement" },
+      "description": "Session announcements."
+    },
+    "/events/{eventId}": {
+      "schema": { "$ref": "#/entities/SchoolEvent" },
+      "description": "Session school calendar events."
+    },
+    "/school_gallery/{photoId}": {
+      "schema": { "$ref": "#/entities/GalleryPhoto" },
+      "description": "School photo gallery records."
+    },
+    "/documents/{docId}": {
+      "schema": { "$ref": "#/entities/DocumentItem" },
+      "description": "Official Document Centre items."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/PortalNotification" },
+      "description": "Portal activity notifications."
+    },
+    "/notification_reads/{readId}": {
+      "schema": { "$ref": "#/entities/NotificationRead" },
+      "description": "Per-user notification read receipts."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLogEntry" },
+      "description": "Append-only portal audit logs (admin read only)."
+    }
+  }
+}
+
+
+========================================================================================
+FILE: firestore.rules
+========================================================================================
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ------------------------------------------------------------------------
+    // Global Safety Net (Default Deny Catch-All)
+    // ------------------------------------------------------------------------
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ------------------------------------------------------------------------
+    // Hardened Global Helpers
+    // ------------------------------------------------------------------------
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidSha256(val) {
+      return val is string && val.size() == 64 && val.matches('^[a-f0-9]{64}$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isBlockedEmail() {
+      return isSignedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'smilegreat02@gmail.com';
+    }
+
+    // Staff & Admin accounts always authenticate with an email identity (never anonymous)
+    function isAuthenticatedPortalUser() {
+      return isSignedIn()
+        && request.auth.token.email is string
+        && !isBlockedEmail();
+    }
+
+    // Student Portal sessions may use Firebase Anonymous Auth or Google Sign-In
+    function isStudentAuthUser() {
+      return isSignedIn()
+        && !isBlockedEmail();
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && !isBlockedEmail();
+    }
+
+    function isOwner(uid) {
+      return isAuthenticatedPortalUser() && request.auth.uid == uid;
+    }
+
+    function isBootstrapAdminEmail() {
+      return isVerifiedUser()
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'indomitablegeniusadmin@gmail.com';
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        isBootstrapAdminEmail() || (
+          exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.email.lower() == 'indomitablegeniusadmin@gmail.com'
+        )
+      );
+    }
+
+    function isApprovedStaff() {
+      return isAuthenticatedPortalUser()
+        && exists(/databases/$(database)/documents/profiles/$(request.auth.uid))
+        && get(/databases/$(database)/documents/profiles/$(request.auth.uid)).data.status == 'approved';
+    }
+
+    function isStaffOrAdmin() {
+      return isAdmin() || isApprovedStaff();
+    }
+
+    function isSessionActive(sessionId) {
+      return isValidId(sessionId)
+        && exists(/databases/$(database)/documents/academic_sessions/$(sessionId))
+        && get(/databases/$(database)/documents/academic_sessions/$(sessionId)).data.is_active == true;
+    }
+
+    function hasClassAccess(classId) {
+      let accessPath = /databases/$(database)/documents/staff_class_access/$(request.auth.uid + '_' + classId);
+      let secretPath = /databases/$(database)/documents/class_access_secrets/$(classId);
+      return isAdmin() || (
+        isApprovedStaff()
+        && exists(accessPath)
+        && exists(secretPath)
+        && get(accessPath).data.passcode_version == get(secretPath).data.passcode_version
+      );
+    }
+
+    function studentSessionStudentId() {
+      return get(/databases/$(database)/documents/student_portal_sessions/$(request.auth.uid)).data.student_id;
+    }
+
+    function studentSessionSessionId() {
+      return get(/databases/$(database)/documents/student_portal_sessions/$(request.auth.uid)).data.session_id;
+    }
+
+    function studentSessionClassId() {
+      return get(/databases/$(database)/documents/student_portal_sessions/$(request.auth.uid)).data.class_id;
+    }
+
+    function studentSessionCodeVersion() {
+      return get(/databases/$(database)/documents/student_portal_sessions/$(request.auth.uid)).data.code_version;
+    }
+
+    function hasActiveStudentPortalSession() {
+      return isStudentAuthUser()
+        && exists(/databases/$(database)/documents/student_portal_sessions/$(request.auth.uid))
+        && isValidId(studentSessionStudentId())
+        && exists(/databases/$(database)/documents/student_access_secrets/$(studentSessionStudentId()))
+        && get(/databases/$(database)/documents/student_access_secrets/$(studentSessionStudentId())).data.status == 'active'
+        && studentSessionCodeVersion() == get(/databases/$(database)/documents/student_access_secrets/$(studentSessionStudentId())).data.code_version;
+    }
+
+    function termSlug(term) {
+      return term == 'First Term' ? 'FirstTerm' : (term == 'Second Term' ? 'SecondTerm' : 'ThirdTerm');
+    }
+
+    function isResultPublished(sessionId, term, classId) {
+      return isValidId(sessionId)
+        && isValidId(classId)
+        && term in ['First Term', 'Second Term', 'Third Term']
+        && exists(/databases/$(database)/documents/result_publications/$(sessionId + '_' + termSlug(term) + '_' + classId))
+        && get(/databases/$(database)/documents/result_publications/$(sessionId + '_' + termSlug(term) + '_' + classId)).data.is_published == true;
+    }
+
+    function isReqStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptStr(val, maxLen) {
+      return val == null || (val is string && val.size() <= maxLen);
+    }
+
+    function isOptNumber(val, minVal, maxVal) {
+      return val == null || ((val is int || val is float) && val >= minVal && val <= maxVal);
+    }
+
+    // ------------------------------------------------------------------------
+    // Entity Validation Blueprints (Anti-Update-Gap)
+    // ------------------------------------------------------------------------
+    function isValidSchoolProfile(data) {
+      return data.keys().hasAll(['id', 'name', 'motto', 'address', 'phone', 'email', 'about', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'motto', 'address', 'phone', 'email', 'about', 'updatedAt'])
+        && data.id == 1
+        && isReqStr(data.name, 2, 160)
+        && isReqStr(data.motto, 0, 240)
+        && isReqStr(data.address, 0, 300)
+        && isReqStr(data.phone, 0, 60)
+        && isReqStr(data.email, 0, 160)
+        && isReqStr(data.about, 0, 3000)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCounters(data) {
+      return data.keys().hasAll(['last_student_num', 'updatedAt'])
+        && data.keys().hasOnly(['last_student_num', 'updatedAt'])
+        && data.last_student_num is int
+        && data.last_student_num >= 1000
+        && data.last_student_num <= 9999999
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminMarker(data, uid) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'createdAt'])
+        && data.uid == uid
+        && isValidId(data.uid)
+        && isReqStr(data.email, 3, 160)
+        && data.email.lower() == 'indomitablegeniusadmin@gmail.com'
+        && data.createdAt is timestamp;
+    }
+
+    function isValidProfile(data, uid) {
+      return data.keys().hasAll(['id', 'staff_code', 'full_name', 'email', 'role', 'department', 'phone', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'staff_code', 'full_name', 'email', 'role', 'department', 'phone', 'status', 'photo_path', 'photo_url', 'createdAt', 'updatedAt'])
+        && data.id == uid
+        && isValidId(data.id)
+        && isReqStr(data.staff_code, 5, 32)
+        && data.staff_code.matches('^IGA-(ADMIN|STAFF)-[0-9A-Z]{3,8}$')
+        && isReqStr(data.full_name, 2, 120)
+        && isReqStr(data.email, 3, 160)
+        && data.role in ['admin', 'staff']
+        && isReqStr(data.department, 1, 120)
+        && isReqStr(data.phone, 0, 40)
+        && data.status in ['pending', 'approved', 'rejected', 'deactivated']
+        && (!('photo_path' in data) || isOptStr(data.photo_path, 300))
+        && (!('photo_url' in data) || isOptStr(data.photo_url, 1000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStaffDirectory(data, uid) {
+      return data.keys().hasAll(['id', 'staff_code', 'full_name', 'role', 'department', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'staff_code', 'full_name', 'role', 'department', 'status', 'photo_path', 'photo_url', 'createdAt', 'updatedAt'])
+        && data.id == uid
+        && isValidId(data.id)
+        && isReqStr(data.staff_code, 5, 32)
+        && data.staff_code.matches('^IGA-(ADMIN|STAFF)-[0-9A-Z]{3,8}$')
+        && isReqStr(data.full_name, 2, 120)
+        && data.role in ['admin', 'staff']
+        && isReqStr(data.department, 1, 120)
+        && data.status in ['pending', 'approved', 'rejected', 'deactivated']
+        && (!('photo_path' in data) || isOptStr(data.photo_path, 300))
+        && (!('photo_url' in data) || isOptStr(data.photo_url, 1000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLeadershipProfile(data) {
+      return data.keys().hasAll(['role_title', 'display_order', 'full_name', 'subtitle', 'bio', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['role_title', 'display_order', 'full_name', 'subtitle', 'bio', 'photo_path', 'photo_url', 'photo_name', 'photo_content_type', 'photo_size', 'photo_updated_at', 'createdAt', 'updatedAt'])
+        && isReqStr(data.role_title, 2, 100)
+        && data.display_order is int
+        && data.display_order >= 1
+        && data.display_order <= 100
+        && isReqStr(data.full_name, 2, 120)
+        && isReqStr(data.subtitle, 0, 160)
+        && isReqStr(data.bio, 0, 2000)
+        && (!('photo_path' in data) || isOptStr(data.photo_path, 300))
+        && (!('photo_url' in data) || isOptStr(data.photo_url, 1000))
+        && (!('photo_name' in data) || isOptStr(data.photo_name, 255))
+        && (!('photo_content_type' in data) || isOptStr(data.photo_content_type, 100))
+        && (!('photo_size' in data) || isOptNumber(data.photo_size, 0, 104857600))
+        && (!('photo_updated_at' in data) || isOptStr(data.photo_updated_at, 40))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAcademicSession(data) {
+      return data.keys().hasAll(['name', 'active_term', 'is_active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'active_term', 'is_active', 'archived_at', 'createdAt', 'updatedAt'])
+        && isReqStr(data.name, 9, 9)
+        && data.name.matches('^[0-9]{4}/[0-9]{4}$')
+        && data.active_term in ['First Term', 'Second Term', 'Third Term']
+        && data.is_active is bool
+        && (!('archived_at' in data) || isOptStr(data.archived_at, 40))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSchoolClass(data) {
+      return data.keys().hasAll(['session_id', 'name', 'teacher_name', 'created_by', 'passcode_version', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['session_id', 'name', 'teacher_name', 'created_by', 'passcode_version', 'createdAt', 'updatedAt'])
+        && isValidId(data.session_id)
+        && isReqStr(data.name, 1, 80)
+        && isReqStr(data.teacher_name, 0, 120)
+        && isOptStr(data.created_by, 128)
+        && data.passcode_version is int
+        && data.passcode_version >= 1
+        && data.passcode_version <= 10000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidClassSecret(data, classId) {
+      return data.keys().hasAll(['class_id', 'passcode', 'passcode_version', 'updatedAt'])
+        && data.keys().hasOnly(['class_id', 'passcode', 'passcode_version', 'updatedAt'])
+        && data.class_id == classId
+        && isValidId(data.class_id)
+        && isReqStr(data.passcode, 4, 32)
+        && data.passcode_version is int
+        && data.passcode_version >= 1
+        && data.passcode_version <= 10000
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStaffClassAccess(data, accessId) {
+      return data.keys().hasAll(['staff_id', 'class_id', 'passcode_attempt', 'passcode_version', 'unlockedAt'])
+        && data.keys().hasOnly(['staff_id', 'class_id', 'passcode_attempt', 'passcode_version', 'unlockedAt'])
+        && isValidId(data.staff_id)
+        && isValidId(data.class_id)
+        && accessId == data.staff_id + '_' + data.class_id
+        && isReqStr(data.passcode_attempt, 4, 32)
+        && data.passcode_version is int
+        && data.passcode_version >= 1
+        && data.unlockedAt is timestamp;
+    }
+
+    function isValidStudent(data) {
+      return data.keys().hasAll(['student_code', 'session_id', 'class_id', 'full_name', 'gender', 'student_type', 'parent_phone', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['student_code', 'session_id', 'class_id', 'full_name', 'gender', 'student_type', 'parent_phone', 'photo_path', 'photo_url', 'createdAt', 'updatedAt'])
+        && isReqStr(data.student_code, 5, 24)
+        && data.student_code.matches('^IGA-[0-9]{4,7}$')
+        && isValidId(data.session_id)
+        && isValidId(data.class_id)
+        && isReqStr(data.full_name, 2, 140)
+        && data.gender in ['Not specified', 'Female', 'Male']
+        && data.student_type in ['Day Student', 'Boarder']
+        && isReqStr(data.parent_phone, 0, 40)
+        && (!('photo_path' in data) || isOptStr(data.photo_path, 300))
+        && (!('photo_url' in data) || isOptStr(data.photo_url, 1000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStudentCodeClaim(data, studentCode) {
+      return data.keys().hasAll(['student_code', 'student_id', 'session_id', 'createdAt'])
+        && data.keys().hasOnly(['student_code', 'student_id', 'session_id', 'createdAt'])
+        && data.student_code == studentCode
+        && isReqStr(data.student_code, 8, 8)
+        && data.student_code.matches('^IGA-[1-9][0-9]{3}$')
+        && isValidId(data.student_id)
+        && isValidId(data.session_id)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidStudentAccessSecret(data, studentId) {
+      return data.keys().hasAll(['student_id', 'student_code', 'session_id', 'class_id', 'access_code', 'code_hash', 'code_version', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['student_id', 'student_code', 'session_id', 'class_id', 'access_code', 'code_hash', 'code_version', 'status', 'createdAt', 'updatedAt', 'revokedAt'])
+        && data.student_id == studentId
+        && isValidId(data.student_id)
+        && isReqStr(data.student_code, 5, 24)
+        && data.student_code.matches('^IGA-[0-9]{4,7}$')
+        && isValidId(data.session_id)
+        && isValidId(data.class_id)
+        && isReqStr(data.access_code, 10, 10)
+        && data.access_code.matches('^IGA-[A-Z0-9]{6}$')
+        && isValidSha256(data.code_hash)
+        && data.code_version is int
+        && data.code_version >= 1
+        && data.code_version <= 100000
+        && data.status in ['active', 'revoked']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && (!('revokedAt' in data) || data.revokedAt == null || data.revokedAt is timestamp);
+    }
+
+    function isValidStudentAccessVerifier(data, codeHash) {
+      return data.keys().hasAll(['code_hash', 'student_id', 'student_code', 'session_id', 'class_id', 'code_version', 'status', 'updatedAt'])
+        && data.keys().hasOnly(['code_hash', 'student_id', 'student_code', 'session_id', 'class_id', 'code_version', 'status', 'updatedAt'])
+        && data.code_hash == codeHash
+        && isValidSha256(data.code_hash)
+        && isValidId(data.student_id)
+        && isReqStr(data.student_code, 5, 24)
+        && data.student_code.matches('^IGA-[0-9]{4,7}$')
+        && isValidId(data.session_id)
+        && isValidId(data.class_id)
+        && data.code_version is int
+        && data.code_version >= 1
+        && data.code_version <= 100000
+        && data.status in ['active', 'revoked']
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStudentPortalSession(data, authUid) {
+      return data.keys().hasAll(['auth_uid', 'student_id', 'student_code', 'session_id', 'class_id', 'code_hash', 'code_version', 'verifiedAt'])
+        && data.keys().hasOnly(['auth_uid', 'student_id', 'student_code', 'session_id', 'class_id', 'code_hash', 'code_version', 'verifiedAt'])
+        && data.auth_uid == authUid
+        && isValidId(data.auth_uid)
+        && isValidId(data.student_id)
+        && isReqStr(data.student_code, 5, 24)
+        && data.student_code.matches('^IGA-[0-9]{4,7}$')
+        && isValidId(data.session_id)
+        && isValidId(data.class_id)
+        && isValidSha256(data.code_hash)
+        && data.code_version is int
+        && data.code_version >= 1
+        && data.code_version <= 100000
+        && data.verifiedAt is timestamp;
+    }
+
+    function isValidSubject(data) {
+      return data.keys().hasAll(['session_id', 'class_id', 'name', 'teachers', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['session_id', 'class_id', 'name', 'teachers', 'createdAt', 'updatedAt'])
+        && isValidId(data.session_id)
+        && isValidId(data.class_id)
+        && isReqStr(data.name, 1, 100)
+        && data.teachers is list
+        && data.teachers.size() <= 20
+        && (data.teachers.size() == 0 || isReqStr(data.teachers[0], 1, 120))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidExamResult(data) {
+      return data.keys().hasAll(['session_id', 'term', 'class_id', 'subject_id', 'student_id', 'test_score', 'exam_score', 'total_score', 'grade', 'updated_by', 'updatedAt'])
+        && data.keys().hasOnly(['session_id', 'term', 'class_id', 'subject_id', 'student_id', 'test_score', 'exam_score', 'total_score', 'grade', 'is_published', 'published_at', 'published_by', 'updated_by', 'updatedAt'])
+        && isValidId(data.session_id)
+        && data.term in ['First Term', 'Second Term', 'Third Term']
+        && isValidId(data.class_id)
+        && isValidId(data.subject_id)
+        && isValidId(data.student_id)
+        && (data.test_score is int || data.test_score is float)
+        && data.test_score >= 0 && data.test_score <= 30
+        && (data.exam_score is int || data.exam_score is float)
+        && data.exam_score >= 0 && data.exam_score <= 70
+        && (data.total_score is int || data.total_score is float)
+        && data.total_score == data.test_score + data.exam_score
+        && data.grade in ['A', 'B', 'C', 'D', 'E', 'F']
+        && (!('is_published' in data) || data.is_published is bool)
+        && (!('published_at' in data) || data.published_at == null || data.published_at is timestamp)
+        && (!('published_by' in data) || isOptStr(data.published_by, 128))
+        && isValidId(data.updated_by)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidResultPublication(data, pubId) {
+      return data.keys().hasAll(['session_id', 'term', 'class_id', 'is_published', 'published_by', 'published_by_name', 'updatedAt'])
+        && data.keys().hasOnly(['session_id', 'term', 'class_id', 'is_published', 'published_by', 'published_by_name', 'published_at', 'updatedAt'])
+        && isValidId(data.session_id)
+        && data.term in ['First Term', 'Second Term', 'Third Term']
+        && isValidId(data.class_id)
+        && pubId == data.session_id + '_' + termSlug(data.term) + '_' + data.class_id
+        && data.is_published is bool
+        && isValidId(data.published_by)
+        && isReqStr(data.published_by_name, 1, 120)
+        && (!('published_at' in data) || data.published_at == null || data.published_at is timestamp)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAttendance(data) {
+      return data.keys().hasAll(['session_id', 'term', 'class_id', 'student_id', 'attendance_date', 'status', 'recorded_by', 'updatedAt'])
+        && data.keys().hasOnly(['session_id', 'term', 'class_id', 'student_id', 'attendance_date', 'status', 'recorded_by', 'updatedAt'])
+        && isValidId(data.session_id)
+        && data.term in ['First Term', 'Second Term', 'Third Term']
+        && isValidId(data.class_id)
+        && isValidId(data.student_id)
+        && isReqStr(data.attendance_date, 10, 10)
+        && data.attendance_date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.status in ['Present', 'Absent']
+        && isValidId(data.recorded_by)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTimetable(data) {
+      return data.keys().hasAll(['session_id', 'class_id', 'day_of_week', 'period_time', 'subject_name', 'teacher_name', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['session_id', 'class_id', 'day_of_week', 'period_time', 'subject_name', 'teacher_name', 'createdAt', 'updatedAt'])
+        && isValidId(data.session_id)
+        && isValidId(data.class_id)
+        && data.day_of_week in ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday']
+        && isReqStr(data.period_time, 1, 60)
+        && isReqStr(data.subject_name, 1, 100)
+        && isReqStr(data.teacher_name, 0, 120)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidHostel(data) {
+      return data.keys().hasAll(['name', 'gender_restriction', 'warden_name', 'description', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'gender_restriction', 'warden_name', 'description', 'createdAt', 'updatedAt'])
+        && isReqStr(data.name, 2, 100)
+        && data.gender_restriction in ['Male', 'Female', 'Mixed']
+        && isReqStr(data.warden_name, 0, 120)
+        && isReqStr(data.description, 0, 500)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidHostelRoom(data) {
+      return data.keys().hasAll(['hostel_id', 'room_number', 'floor_label', 'bed_capacity', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['hostel_id', 'room_number', 'floor_label', 'bed_capacity', 'createdAt', 'updatedAt'])
+        && isValidId(data.hostel_id)
+        && isReqStr(data.room_number, 1, 40)
+        && isReqStr(data.floor_label, 0, 60)
+        && data.bed_capacity is int
+        && data.bed_capacity >= 1 && data.bed_capacity <= 40
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidHostelAllocation(data) {
+      return data.keys().hasAll(['session_id', 'student_id', 'hostel_id', 'room_id', 'bed_label', 'allocatedAt'])
+        && data.keys().hasOnly(['session_id', 'student_id', 'hostel_id', 'room_id', 'bed_label', 'allocatedAt'])
+        && isValidId(data.session_id)
+        && isValidId(data.student_id)
+        && isValidId(data.hostel_id)
+        && isValidId(data.room_id)
+        && isReqStr(data.bed_label, 1, 40)
+        && data.allocatedAt is timestamp;
+    }
+
+    function isValidHostelAttendance(data) {
+      return data.keys().hasAll(['session_id', 'student_id', 'roll_date', 'session_slot', 'status', 'notes', 'updatedAt'])
+        && data.keys().hasOnly(['session_id', 'student_id', 'roll_date', 'session_slot', 'status', 'notes', 'updatedAt'])
+        && isValidId(data.session_id)
+        && isValidId(data.student_id)
+        && isReqStr(data.roll_date, 10, 10)
+        && data.roll_date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.session_slot in ['Morning Roll Call', 'Evening Roll Call']
+        && data.status in ['Present', 'Absent', 'On Leave']
+        && isReqStr(data.notes, 0, 300)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidHostelPermission(data) {
+      return data.keys().hasAll(['session_id', 'student_id', 'reason', 'destination', 'departure_at', 'expected_return_at', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['session_id', 'student_id', 'reason', 'destination', 'departure_at', 'expected_return_at', 'returned_at', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.session_id)
+        && isValidId(data.student_id)
+        && isReqStr(data.reason, 2, 300)
+        && isReqStr(data.destination, 2, 200)
+        && isReqStr(data.departure_at, 10, 40)
+        && isReqStr(data.expected_return_at, 10, 40)
+        && (!('returned_at' in data) || isOptStr(data.returned_at, 40))
+        && data.status in ['Approved', 'Returned', 'Overdue']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidHostelVisitor(data) {
+      return data.keys().hasAll(['session_id', 'student_id', 'visitor_name', 'relationship', 'visitor_phone', 'purpose', 'checkInAt', 'updatedAt'])
+        && data.keys().hasOnly(['session_id', 'student_id', 'visitor_name', 'relationship', 'visitor_phone', 'purpose', 'checkInAt', 'check_out_at', 'updatedAt'])
+        && isValidId(data.session_id)
+        && isValidId(data.student_id)
+        && isReqStr(data.visitor_name, 2, 120)
+        && isReqStr(data.relationship, 0, 80)
+        && isReqStr(data.visitor_phone, 0, 40)
+        && isReqStr(data.purpose, 0, 300)
+        && data.checkInAt is timestamp
+        && (!('check_out_at' in data) || isOptStr(data.check_out_at, 40))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAnnouncement(data) {
+      return data.keys().hasAll(['session_id', 'title', 'body', 'createdAt'])
+        && data.keys().hasOnly(['session_id', 'title', 'body', 'createdAt'])
+        && isValidId(data.session_id)
+        && isReqStr(data.title, 2, 160)
+        && isReqStr(data.body, 2, 3000)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSchoolEvent(data) {
+      return data.keys().hasAll(['session_id', 'title', 'event_date', 'location', 'description', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['session_id', 'title', 'event_date', 'location', 'description', 'image_path', 'image_url', 'image_name', 'image_content_type', 'image_size', 'image_updated_at', 'createdAt', 'updatedAt'])
+        && isValidId(data.session_id)
+        && isReqStr(data.title, 2, 160)
+        && isReqStr(data.event_date, 10, 40)
+        && isReqStr(data.location, 0, 160)
+        && isReqStr(data.description, 0, 2000)
+        && (!('image_path' in data) || isOptStr(data.image_path, 300))
+        && (!('image_url' in data) || isOptStr(data.image_url, 1000))
+        && (!('image_name' in data) || isOptStr(data.image_name, 255))
+        && (!('image_content_type' in data) || isOptStr(data.image_content_type, 100))
+        && (!('image_size' in data) || isOptNumber(data.image_size, 0, 104857600))
+        && (!('image_updated_at' in data) || isOptStr(data.image_updated_at, 40))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGalleryPhoto(data) {
+      return data.keys().hasAll(['caption', 'image_path', 'createdAt'])
+        && data.keys().hasOnly(['caption', 'image_path', 'createdAt'])
+        && isReqStr(data.caption, 1, 200)
+        && isReqStr(data.image_path, 1, 300)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidDocumentItem(data) {
+      return data.keys().hasAll(['title', 'category', 'createdAt'])
+        && data.keys().hasOnly(['title', 'category', 'storage_path', 'external_url', 'file_name', 'file_size', 'mime_type', 'createdAt'])
+        && isReqStr(data.title, 2, 200)
+        && isReqStr(data.category, 2, 80)
+        && (!('storage_path' in data) || isOptStr(data.storage_path, 300))
+        && (!('external_url' in data) || isOptStr(data.external_url, 500))
+        && (!('file_name' in data) || isOptStr(data.file_name, 255))
+        && (!('file_size' in data) || isOptNumber(data.file_size, 0, 104857600))
+        && (!('mime_type' in data) || isOptStr(data.mime_type, 120))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['title', 'body', 'type', 'createdAt'])
+        && data.keys().hasOnly(['session_id', 'title', 'body', 'type', 'createdAt'])
+        && (!('session_id' in data) || isOptStr(data.session_id, 128))
+        && isReqStr(data.title, 2, 160)
+        && isReqStr(data.body, 1, 1000)
+        && data.type in ['info', 'notice', 'event', 'timetable', 'hostel', 'security']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidNotificationRead(data, readId) {
+      return data.keys().hasAll(['notification_id', 'user_id', 'readAt'])
+        && data.keys().hasOnly(['notification_id', 'user_id', 'readAt'])
+        && isValidId(data.notification_id)
+        && isValidId(data.user_id)
+        && readId == data.user_id + '_' + data.notification_id
+        && data.readAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['actor_id', 'actor_name', 'actor_role', 'action', 'details', 'createdAt'])
+        && data.keys().hasOnly(['actor_id', 'actor_name', 'actor_role', 'action', 'details', 'createdAt'])
+        && isValidId(data.actor_id)
+        && isReqStr(data.actor_name, 1, 120)
+        && data.actor_role in ['admin', 'staff']
+        && isReqStr(data.action, 2, 160)
+        && isReqStr(data.details, 0, 500)
+        && data.createdAt is timestamp;
+    }
+
+    // ------------------------------------------------------------------------
+    // Startup Connectivity Probe (/test/connection)
+    // ------------------------------------------------------------------------
+    match /test/connection {
+      allow get: if isSignedIn() && !isBlockedEmail();
+      allow list, write: if false;
+    }
+
+    // ------------------------------------------------------------------------
+    // Admins & Metadata Counters
+    // ------------------------------------------------------------------------
+    match /admins/{uid} {
+      allow get: if isVerifiedUser() && isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isBootstrapAdminEmail()
+        && isValidId(uid)
+        && uid == request.auth.uid
+        && isValidAdminMarker(incoming(), uid)
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin()
+        && isValidId(uid)
+        && uid != request.auth.uid
+        && existing().email.lower() != 'indomitablegeniusadmin@gmail.com';
+    }
+
+    match /metadata/{counterId} {
+      allow get: if isStaffOrAdmin() && counterId == 'counters';
+      allow list: if false;
+      allow create: if isAdmin()
+        && counterId == 'counters'
+        && isValidCounters(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isStaffOrAdmin()
+        && counterId == 'counters'
+        && isValidCounters(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['last_student_num', 'updatedAt'])
+        && incoming().last_student_num == existing().last_student_num + 1
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // ------------------------------------------------------------------------
+    // School Profile (Singleton) & Leadership Profiles
+    // ------------------------------------------------------------------------
+    match /school_profile/{docId} {
+      allow get: if (isStaffOrAdmin() || hasActiveStudentPortalSession()) && docId == 'singleton';
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && docId == 'singleton'
+        && isValidSchoolProfile(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && docId == 'singleton'
+        && isValidSchoolProfile(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'motto', 'address', 'phone', 'email', 'about', 'updatedAt'])
+        && incoming().id == existing().id
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /leadership_profiles/{leaderId} {
+      allow get: if isStaffOrAdmin() && isValidId(leaderId);
+      allow list: if isStaffOrAdmin();
+      allow create: if isAdmin()
+        && isValidId(leaderId)
+        && isValidLeadershipProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(leaderId)
+        && isValidLeadershipProfile(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['role_title', 'display_order', 'full_name', 'subtitle', 'bio', 'photo_path', 'photo_url', 'photo_name', 'photo_content_type', 'photo_size', 'photo_updated_at', 'updatedAt'])
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(leaderId);
+    }
+
+    // ------------------------------------------------------------------------
+    // Profiles (PII Protected) & Non-PII Staff Directory
+    // ------------------------------------------------------------------------
+    match /profiles/{uid} {
+      allow get: if isAuthenticatedPortalUser() && isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+
+      // Self-registration or Sole Bootstrap Admin initialization
+      allow create: if isAuthenticatedPortalUser()
+        && isValidId(uid)
+        && uid == request.auth.uid
+        && isValidProfile(incoming(), uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && request.auth.token.email is string
+        && incoming().email.lower() == request.auth.token.email.lower()
+        && incoming().email.lower() != 'smilegreat02@gmail.com'
+        && existsAfter(/databases/$(database)/documents/staff_directory/$(uid))
+        && (
+          (isBootstrapAdminEmail() && incoming().role == 'admin' && incoming().status == 'approved') ||
+          (!isBootstrapAdminEmail() && incoming().email.lower() != 'indomitablegeniusadmin@gmail.com' && incoming().role == 'staff' && incoming().status == 'pending')
+        );
+
+      // Tiered updates: Admin manages status & profile fields; owner cannot escalate role/status
+      allow update: if isAuthenticatedPortalUser()
+        && isValidId(uid)
+        && isValidProfile(incoming(), uid)
+        && incoming().id == existing().id
+        && incoming().staff_code == existing().staff_code
+        && incoming().role == existing().role
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && !(uid == request.auth.uid && incoming().status != 'approved') && incoming().diff(existing()).affectedKeys().hasOnly(['full_name', 'department', 'phone', 'status', 'photo_path', 'photo_url', 'updatedAt'])) ||
+          (isOwner(uid) && incoming().status == existing().status && incoming().diff(existing()).affectedKeys().hasOnly(['full_name', 'department', 'phone', 'photo_path', 'photo_url', 'updatedAt']))
+        );
+
+      allow delete: if isAdmin() && isValidId(uid) && uid != request.auth.uid;
+    }
+
+    match /staff_directory/{uid} {
+      allow get: if isAuthenticatedPortalUser() && isValidId(uid) && (isAdmin() || isOwner(uid) || (isApprovedStaff() && existing().status == 'approved'));
+      allow list: if isAdmin() || (isApprovedStaff() && existing().status == 'approved');
+
+      allow create: if isAuthenticatedPortalUser()
+        && isValidId(uid)
+        && uid == request.auth.uid
+        && isValidStaffDirectory(incoming(), uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/profiles/$(uid))
+        && (
+          (isBootstrapAdminEmail() && incoming().role == 'admin' && incoming().status == 'approved') ||
+          (!isBootstrapAdminEmail() && request.auth.token.email is string && request.auth.token.email.lower() != 'indomitablegeniusadmin@gmail.com' && incoming().role == 'staff' && incoming().status == 'pending')
+        );
+
+      allow update: if isAuthenticatedPortalUser()
+        && isValidId(uid)
+        && isValidStaffDirectory(incoming(), uid)
+        && incoming().id == existing().id
+        && incoming().staff_code == existing().staff_code
+        && incoming().role == existing().role
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && !(uid == request.auth.uid && incoming().status != 'approved') && incoming().diff(existing()).affectedKeys().hasOnly(['full_name', 'department', 'status', 'photo_path', 'photo_url', 'updatedAt'])) ||
+          (isOwner(uid) && incoming().status == existing().status && incoming().diff(existing()).affectedKeys().hasOnly(['full_name', 'department', 'photo_path', 'photo_url', 'updatedAt']))
+        );
+
+      allow delete: if isAdmin() && isValidId(uid) && uid != request.auth.uid;
+    }
+
+    // ------------------------------------------------------------------------
+    // Academic Sessions
+    // ------------------------------------------------------------------------
+    match /academic_sessions/{sessionId} {
+      allow get: if (isStaffOrAdmin() || hasActiveStudentPortalSession()) && isValidId(sessionId);
+      allow list: if isStaffOrAdmin() || hasActiveStudentPortalSession();
+      allow create: if isAdmin()
+        && isValidId(sessionId)
+        && isValidAcademicSession(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(sessionId)
+        && isValidAcademicSession(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (existing().is_active == true && incoming().diff(existing()).affectedKeys().hasOnly(['active_term', 'updatedAt'])) ||
+          (existing().is_active == true && incoming().is_active == false && incoming().diff(existing()).affectedKeys().hasOnly(['is_active', 'archived_at', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    // ------------------------------------------------------------------------
+    // Classes, Class Passcode Vault & Staff Passcode Verification
+    // ------------------------------------------------------------------------
+    match /classes/{classId} {
+      allow get: if (isStaffOrAdmin() || (hasActiveStudentPortalSession() && classId == studentSessionClassId())) && isValidId(classId);
+      allow list: if isAdmin() || (isApprovedStaff() && existing().session_id is string);
+
+      allow create: if isStaffOrAdmin()
+        && isValidId(classId)
+        && isValidSchoolClass(incoming())
+        && incoming().created_by == request.auth.uid
+        && incoming().passcode_version == 1
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isSessionActive(incoming().session_id)
+        && existsAfter(/databases/$(database)/documents/class_access_secrets/$(classId));
+
+      allow update: if isStaffOrAdmin()
+        && isValidId(classId)
+        && isValidSchoolClass(incoming())
+        && incoming().session_id == existing().session_id
+        && incoming().created_by == existing().created_by
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isSessionActive(existing().session_id)
+        && (
+          (hasClassAccess(classId) && incoming().passcode_version == existing().passcode_version && incoming().diff(existing()).affectedKeys().hasOnly(['teacher_name', 'updatedAt'])) ||
+          (isAdmin() && incoming().passcode_version == existing().passcode_version + 1 && incoming().diff(existing()).affectedKeys().hasOnly(['passcode_version', 'updatedAt']))
+        );
+
+      allow delete: if isAdmin()
+        && isValidId(classId)
+        && isSessionActive(existing().session_id);
+    }
+
+    match /class_access_secrets/{classId} {
+      allow get, list: if isAdmin();
+
+      allow create: if isStaffOrAdmin()
+        && isValidId(classId)
+        && isValidClassSecret(incoming(), classId)
+        && incoming().passcode_version == 1
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          getAfter(/databases/$(database)/documents/classes/$(classId)).data.created_by == request.auth.uid
+        );
+
+      allow update: if isAdmin()
+        && isValidId(classId)
+        && isValidClassSecret(incoming(), classId)
+        && incoming().class_id == existing().class_id
+        && incoming().passcode_version == existing().passcode_version + 1
+        && incoming().passcode_version == getAfter(/databases/$(database)/documents/classes/$(classId)).data.passcode_version
+        && incoming().diff(existing()).affectedKeys().hasOnly(['passcode', 'passcode_version', 'updatedAt'])
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isAdmin() && isValidId(classId);
+    }
+
+    match /staff_class_access/{accessId} {
+      allow get: if isStaffOrAdmin() && isValidId(accessId) && (isAdmin() || existing().staff_id == request.auth.uid);
+      allow list: if isAdmin() || (isApprovedStaff() && existing().staff_id == request.auth.uid);
+
+      allow create: if isStaffOrAdmin()
+        && isValidId(accessId)
+        && isValidStaffClassAccess(incoming(), accessId)
+        && incoming().staff_id == request.auth.uid
+        && incoming().unlockedAt == request.time
+        && existsAfter(/databases/$(database)/documents/class_access_secrets/$(incoming().class_id))
+        && incoming().passcode_attempt == getAfter(/databases/$(database)/documents/class_access_secrets/$(incoming().class_id)).data.passcode
+        && incoming().passcode_version == getAfter(/databases/$(database)/documents/class_access_secrets/$(incoming().class_id)).data.passcode_version;
+
+      allow update: if isStaffOrAdmin()
+        && isValidId(accessId)
+        && isValidStaffClassAccess(incoming(), accessId)
+        && incoming().staff_id == existing().staff_id
+        && incoming().class_id == existing().class_id
+        && incoming().staff_id == request.auth.uid
+        && incoming().unlockedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['passcode_attempt', 'passcode_version', 'unlockedAt'])
+        && existsAfter(/databases/$(database)/documents/class_access_secrets/$(incoming().class_id))
+        && incoming().passcode_attempt == getAfter(/databases/$(database)/documents/class_access_secrets/$(incoming().class_id)).data.passcode
+        && incoming().passcode_version == getAfter(/databases/$(database)/documents/class_access_secrets/$(incoming().class_id)).data.passcode_version;
+
+      allow delete: if isAdmin() && isValidId(accessId);
+    }
+
+    // ------------------------------------------------------------------------
+    // Student Access Code Vault, Hash Verifiers & Verified Student Sessions
+    // ------------------------------------------------------------------------
+    match /student_access_secrets/{studentId} {
+      // Strictly Admin-only read/list so staff & students NEVER read student access codes
+      allow get, list: if isAdmin();
+
+      // Admin can issue codes for new or legacy students; staff can ONLY create atomically on new student registration
+      allow create: if isStaffOrAdmin()
+        && isValidId(studentId)
+        && isValidStudentAccessSecret(incoming(), studentId)
+        && incoming().code_version == 1
+        && incoming().status == 'active'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (!('revokedAt' in incoming()) || incoming().revokedAt == null)
+        && existsAfter(/databases/$(database)/documents/students/$(studentId))
+        && getAfter(/databases/$(database)/documents/students/$(studentId)).data.student_code == incoming().student_code
+        && getAfter(/databases/$(database)/documents/students/$(studentId)).data.session_id == incoming().session_id
+        && getAfter(/databases/$(database)/documents/students/$(studentId)).data.class_id == incoming().class_id
+        && existsAfter(/databases/$(database)/documents/student_access_verifiers/$(incoming().code_hash))
+        && (
+          isAdmin() ||
+          (
+            getAfter(/databases/$(database)/documents/students/$(studentId)).data.createdAt == request.time
+            && hasClassAccess(incoming().class_id)
+          )
+        );
+
+      // Admin-only revoke & regenerate (version bump invalidates active Student Portal sessions)
+      allow update: if isAdmin()
+        && isValidId(studentId)
+        && isValidStudentAccessSecret(incoming(), studentId)
+        && incoming().student_id == existing().student_id
+        && incoming().student_code == existing().student_code
+        && incoming().session_id == existing().session_id
+        && incoming().class_id == existing().class_id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            incoming().status == 'revoked'
+            && incoming().code_version == existing().code_version
+            && incoming().access_code == existing().access_code
+            && incoming().code_hash == existing().code_hash
+            && incoming().revokedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'revokedAt', 'updatedAt'])
+          ) ||
+          (
+            incoming().status == 'active'
+            && incoming().code_version == existing().code_version + 1
+            && incoming().code_hash != existing().code_hash
+            && (!('revokedAt' in incoming()) || incoming().revokedAt == null)
+            && existsAfter(/databases/$(database)/documents/student_access_verifiers/$(incoming().code_hash))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['access_code', 'code_hash', 'code_version', 'status', 'revokedAt', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(studentId);
+    }
+
+    match /student_access_verifiers/{codeHash} {
+      // Never listable by non-admins; single-doc get requires knowing the 64-char SHA-256 hash
+      allow list: if isAdmin();
+      allow get: if isAdmin() || (isStudentAuthUser() && isValidSha256(codeHash));
+
+      allow create: if isStaffOrAdmin()
+        && isValidSha256(codeHash)
+        && isValidStudentAccessVerifier(incoming(), codeHash)
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/student_access_secrets/$(incoming().student_id))
+        && getAfter(/databases/$(database)/documents/student_access_secrets/$(incoming().student_id)).data.code_hash == codeHash
+        && getAfter(/databases/$(database)/documents/student_access_secrets/$(incoming().student_id)).data.student_code == incoming().student_code
+        && getAfter(/databases/$(database)/documents/student_access_secrets/$(incoming().student_id)).data.code_version == incoming().code_version
+        && (
+          isAdmin() ||
+          (
+            incoming().code_version == 1
+            && incoming().status == 'active'
+            && hasClassAccess(incoming().class_id)
+          )
+        );
+
+      allow update: if isAdmin()
+        && isValidSha256(codeHash)
+        && isValidStudentAccessVerifier(incoming(), codeHash)
+        && incoming().code_hash == existing().code_hash
+        && incoming().student_id == existing().student_id
+        && incoming().student_code == existing().student_code
+        && incoming().session_id == existing().session_id
+        && incoming().class_id == existing().class_id
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'code_version', 'updatedAt']);
+
+      allow delete: if isAdmin() && isValidSha256(codeHash);
+    }
+
+    match /student_portal_sessions/{authUid} {
+      allow get: if isAdmin() || (isStudentAuthUser() && isValidId(authUid) && authUid == request.auth.uid);
+      allow list: if isAdmin();
+
+      // Server-side verification against BOTH student_access_verifiers/{code_hash} and student_access_secrets/{student_id}
+      allow create, update: if isStudentAuthUser()
+        && isValidId(authUid)
+        && authUid == request.auth.uid
+        && isValidStudentPortalSession(incoming(), authUid)
+        && incoming().verifiedAt == request.time
+        && exists(/databases/$(database)/documents/student_access_verifiers/$(incoming().code_hash))
+        && get(/databases/$(database)/documents/student_access_verifiers/$(incoming().code_hash)).data.status == 'active'
+        && get(/databases/$(database)/documents/student_access_verifiers/$(incoming().code_hash)).data.student_id == incoming().student_id
+        && get(/databases/$(database)/documents/student_access_verifiers/$(incoming().code_hash)).data.student_code == incoming().student_code
+        && get(/databases/$(database)/documents/student_access_verifiers/$(incoming().code_hash)).data.session_id == incoming().session_id
+        && get(/databases/$(database)/documents/student_access_verifiers/$(incoming().code_hash)).data.class_id == incoming().class_id
+        && get(/databases/$(database)/documents/student_access_verifiers/$(incoming().code_hash)).data.code_version == incoming().code_version
+        && exists(/databases/$(database)/documents/student_access_secrets/$(incoming().student_id))
+        && get(/databases/$(database)/documents/student_access_secrets/$(incoming().student_id)).data.status == 'active'
+        && get(/databases/$(database)/documents/student_access_secrets/$(incoming().student_id)).data.code_hash == incoming().code_hash
+        && get(/databases/$(database)/documents/student_access_secrets/$(incoming().student_id)).data.code_version == incoming().code_version;
+
+      allow delete: if isAdmin() || (isStudentAuthUser() && isValidId(authUid) && authUid == request.auth.uid);
+    }
+
+    // ------------------------------------------------------------------------
+    // Students, Subjects, Exam Results, Result Publications, Attendance, Timetable
+    // ------------------------------------------------------------------------
+    match /students/{studentId} {
+      allow get: if (isStaffOrAdmin() || (hasActiveStudentPortalSession() && studentId == studentSessionStudentId())) && isValidId(studentId);
+      allow list: if isAdmin() || (isApprovedStaff() && existing().session_id is string);
+
+      allow create: if isStaffOrAdmin()
+        && isValidId(studentId)
+        && isValidStudent(incoming())
+        && incoming().student_code.matches('^IGA-[1-9][0-9]{3}$')
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isSessionActive(incoming().session_id)
+        && exists(/databases/$(database)/documents/classes/$(incoming().class_id))
+        && hasClassAccess(incoming().class_id)
+        && existsAfter(/databases/$(database)/documents/student_codes/$(incoming().student_code))
+        && existsAfter(/databases/$(database)/documents/student_access_secrets/$(studentId));
+
+      allow update: if isStaffOrAdmin()
+        && isValidId(studentId)
+        && isValidStudent(incoming())
+        && incoming().student_code == existing().student_code
+        && incoming().session_id == existing().session_id
+        && incoming().class_id == existing().class_id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['full_name', 'gender', 'student_type', 'parent_phone', 'photo_path', 'photo_url', 'updatedAt'])
+        && isSessionActive(existing().session_id)
+        && hasClassAccess(existing().class_id);
+
+      allow delete: if isAdmin()
+        && isValidId(studentId)
+        && isSessionActive(existing().session_id);
+    }
+
+    match /student_codes/{studentCode} {
+      allow get: if isStaffOrAdmin() && isValidId(studentCode);
+      allow list: if isAdmin();
+
+      allow create: if isStaffOrAdmin()
+        && isValidId(studentCode)
+        && isValidStudentCodeClaim(incoming(), studentCode)
+        && incoming().createdAt == request.time
+        && isSessionActive(incoming().session_id)
+        && existsAfter(/databases/$(database)/documents/students/$(incoming().student_id))
+        && getAfter(/databases/$(database)/documents/students/$(incoming().student_id)).data.student_code == studentCode;
+
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(studentCode);
+    }
+
+    match /subjects/{subjectId} {
+      allow get: if (
+        isStaffOrAdmin() ||
+        (hasActiveStudentPortalSession() && existing().session_id == studentSessionSessionId() && existing().class_id == studentSessionClassId())
+      ) && isValidId(subjectId);
+      allow list: if isAdmin()
+        || (isApprovedStaff() && existing().session_id is string)
+        || (hasActiveStudentPortalSession() && existing().session_id == studentSessionSessionId() && existing().class_id == studentSessionClassId());
+
+      allow create: if isStaffOrAdmin()
+        && isValidId(subjectId)
+        && isValidSubject(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isSessionActive(incoming().session_id)
+        && exists(/databases/$(database)/documents/classes/$(incoming().class_id))
+        && hasClassAccess(incoming().class_id);
+
+      allow update: if isStaffOrAdmin()
+        && isValidId(subjectId)
+        && isValidSubject(incoming())
+        && incoming().session_id == existing().session_id
+        && incoming().class_id == existing().class_id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['teachers', 'name', 'updatedAt'])
+        && isSessionActive(existing().session_id)
+        && hasClassAccess(existing().class_id);
+
+      allow delete: if isStaffOrAdmin()
+        && isValidId(subjectId)
+        && isSessionActive(existing().session_id)
+        && hasClassAccess(existing().class_id);
+    }
+
+    match /result_publications/{pubId} {
+      allow get: if (
+        isStaffOrAdmin() ||
+        (hasActiveStudentPortalSession() && existing().session_id == studentSessionSessionId() && existing().class_id == studentSessionClassId())
+      ) && isValidId(pubId);
+      allow list: if isStaffOrAdmin()
+        || (hasActiveStudentPortalSession() && existing().session_id == studentSessionSessionId() && existing().class_id == studentSessionClassId());
+
+      allow create, update: if isAdmin()
+        && isValidId(pubId)
+        && isValidResultPublication(incoming(), pubId)
+        && incoming().published_by == request.auth.uid
+        && incoming().updatedAt == request.time
+        && isSessionActive(incoming().session_id)
+        && exists(/databases/$(database)/documents/classes/$(incoming().class_id));
+
+      allow delete: if isAdmin()
+        && isValidId(pubId)
+        && isSessionActive(existing().session_id);
+    }
+
+    match /exam_results/{resultId} {
+      allow get: if (
+        isStaffOrAdmin() ||
+        (
+          hasActiveStudentPortalSession()
+          && existing().student_id == studentSessionStudentId()
+          && existing().is_published == true
+          && isResultPublished(existing().session_id, existing().term, existing().class_id)
+        )
+      ) && isValidId(resultId);
+      allow list: if isAdmin()
+        || (isApprovedStaff() && existing().session_id is string)
+        || (hasActiveStudentPortalSession() && existing().student_id == studentSessionStudentId() && existing().is_published == true);
+
+      allow create: if isStaffOrAdmin()
+        && isValidId(resultId)
+        && isValidExamResult(incoming())
+        && incoming().updated_by == request.auth.uid
+        && incoming().updatedAt == request.time
+        && (!('is_published' in incoming()) || incoming().is_published == false || isAdmin())
+        && isSessionActive(incoming().session_id)
+        && exists(/databases/$(database)/documents/students/$(incoming().student_id))
+        && exists(/databases/$(database)/documents/subjects/$(incoming().subject_id))
+        && hasClassAccess(incoming().class_id);
+
+      allow update: if isStaffOrAdmin()
+        && isValidId(resultId)
+        && isValidExamResult(incoming())
+        && incoming().session_id == existing().session_id
+        && incoming().term == existing().term
+        && incoming().class_id == existing().class_id
+        && incoming().subject_id == existing().subject_id
+        && incoming().student_id == existing().student_id
+        && incoming().updated_by == request.auth.uid
+        && incoming().updatedAt == request.time
+        && isSessionActive(existing().session_id)
+        && hasClassAccess(existing().class_id)
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['test_score', 'exam_score', 'total_score', 'grade', 'is_published', 'published_at', 'published_by', 'updated_by', 'updatedAt'])) ||
+          (
+            !isAdmin()
+            && (!('is_published' in incoming()) || incoming().is_published == false)
+            && (!('published_at' in incoming()) || incoming().published_at == null)
+            && (!('published_by' in incoming()) || incoming().published_by == null)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['test_score', 'exam_score', 'total_score', 'grade', 'is_published', 'published_at', 'published_by', 'updated_by', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isStaffOrAdmin()
+        && isValidId(resultId)
+        && isSessionActive(existing().session_id)
+        && hasClassAccess(existing().class_id);
+    }
+
+    match /attendance_records/{attendanceId} {
+      allow get: if (
+        isStaffOrAdmin() ||
+        (hasActiveStudentPortalSession() && existing().student_id == studentSessionStudentId())
+      ) && isValidId(attendanceId);
+      allow list: if isAdmin()
+        || (isApprovedStaff() && existing().session_id is string)
+        || (hasActiveStudentPortalSession() && existing().student_id == studentSessionStudentId());
+
+      allow create: if isStaffOrAdmin()
+        && isValidId(attendanceId)
+        && isValidAttendance(incoming())
+        && incoming().recorded_by == request.auth.uid
+        && incoming().updatedAt == request.time
+        && isSessionActive(incoming().session_id)
+        && exists(/databases/$(database)/documents/students/$(incoming().student_id))
+        && hasClassAccess(incoming().class_id);
+
+      allow update: if isStaffOrAdmin()
+        && isValidId(attendanceId)
+        && isValidAttendance(incoming())
+        && incoming().session_id == existing().session_id
+        && incoming().term == existing().term
+        && incoming().class_id == existing().class_id
+        && incoming().student_id == existing().student_id
+        && incoming().attendance_date == existing().attendance_date
+        && incoming().recorded_by == request.auth.uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'recorded_by', 'updatedAt'])
+        && isSessionActive(existing().session_id)
+        && hasClassAccess(existing().class_id);
+
+      allow delete: if isAdmin()
+        && isValidId(attendanceId)
+        && isSessionActive(existing().session_id);
+    }
+
+    match /timetable_entries/{entryId} {
+      allow get: if (
+        isStaffOrAdmin() ||
+        (hasActiveStudentPortalSession() && existing().session_id == studentSessionSessionId() && existing().class_id == studentSessionClassId())
+      ) && isValidId(entryId);
+      allow list: if isAdmin()
+        || (isApprovedStaff() && existing().session_id is string)
+        || (hasActiveStudentPortalSession() && existing().session_id == studentSessionSessionId() && existing().class_id == studentSessionClassId());
+
+      allow create: if isStaffOrAdmin()
+        && isValidId(entryId)
+        && isValidTimetable(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isSessionActive(incoming().session_id)
+        && exists(/databases/$(database)/documents/classes/$(incoming().class_id))
+        && hasClassAccess(incoming().class_id);
+
+      allow update: if isStaffOrAdmin()
+        && isValidId(entryId)
+        && isValidTimetable(incoming())
+        && incoming().session_id == existing().session_id
+        && incoming().class_id == existing().class_id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['day_of_week', 'period_time', 'subject_name', 'teacher_name', 'updatedAt'])
+        && isSessionActive(existing().session_id)
+        && hasClassAccess(existing().class_id);
+
+      allow delete: if isStaffOrAdmin()
+        && isValidId(entryId)
+        && isSessionActive(existing().session_id)
+        && hasClassAccess(existing().class_id);
+    }
+
+    // ------------------------------------------------------------------------
+    // Hostel Management (Legacy Collections Preserved & Protected)
+    // ------------------------------------------------------------------------
+    match /hostels/{hostelId} {
+      allow get: if isStaffOrAdmin() && isValidId(hostelId);
+      allow list: if isStaffOrAdmin();
+      allow create: if isAdmin()
+        && isValidId(hostelId)
+        && isValidHostel(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(hostelId)
+        && isValidHostel(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'gender_restriction', 'warden_name', 'description', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(hostelId);
+    }
+
+    match /hostel_rooms/{roomId} {
+      allow get: if isStaffOrAdmin() && isValidId(roomId);
+      allow list: if isStaffOrAdmin();
+      allow create: if isAdmin()
+        && isValidId(roomId)
+        && isValidHostelRoom(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/hostels/$(incoming().hostel_id));
+      allow update: if isAdmin()
+        && isValidId(roomId)
+        && isValidHostelRoom(incoming())
+        && incoming().hostel_id == existing().hostel_id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['room_number', 'floor_label', 'bed_capacity', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(roomId);
+    }
+
+    match /hostel_allocations/{allocationId} {
+      allow get: if isStaffOrAdmin() && isValidId(allocationId);
+      allow list: if isAdmin() || (isApprovedStaff() && existing().session_id is string);
+      allow create: if isAdmin()
+        && isValidId(allocationId)
+        && isValidHostelAllocation(incoming())
+        && incoming().allocatedAt == request.time
+        && isSessionActive(incoming().session_id)
+        && exists(/databases/$(database)/documents/students/$(incoming().student_id))
+        && exists(/databases/$(database)/documents/hostels/$(incoming().hostel_id))
+        && exists(/databases/$(database)/documents/hostel_rooms/$(incoming().room_id));
+      allow update: if isAdmin()
+        && isValidId(allocationId)
+        && isValidHostelAllocation(incoming())
+        && incoming().session_id == existing().session_id
+        && incoming().student_id == existing().student_id
+        && incoming().allocatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['hostel_id', 'room_id', 'bed_label', 'allocatedAt'])
+        && isSessionActive(existing().session_id);
+      allow delete: if isAdmin()
+        && isValidId(allocationId)
+        && isSessionActive(existing().session_id);
+    }
+
+    match /hostel_attendance/{rollId} {
+      allow get: if isStaffOrAdmin() && isValidId(rollId);
+      allow list: if isAdmin() || (isApprovedStaff() && existing().session_id is string);
+      allow create: if isAdmin()
+        && isValidId(rollId)
+        && isValidHostelAttendance(incoming())
+        && incoming().updatedAt == request.time
+        && isSessionActive(incoming().session_id)
+        && exists(/databases/$(database)/documents/students/$(incoming().student_id));
+      allow update: if isAdmin()
+        && isValidId(rollId)
+        && isValidHostelAttendance(incoming())
+        && incoming().session_id == existing().session_id
+        && incoming().student_id == existing().student_id
+        && incoming().roll_date == existing().roll_date
+        && incoming().session_slot == existing().session_slot
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'updatedAt'])
+        && isSessionActive(existing().session_id);
+      allow delete: if isAdmin()
+        && isValidId(rollId)
+        && isSessionActive(existing().session_id);
+    }
+
+    match /hostel_permissions/{permissionId} {
+      allow get: if isStaffOrAdmin() && isValidId(permissionId);
+      allow list: if isAdmin() || (isApprovedStaff() && existing().session_id is string);
+      allow create: if isAdmin()
+        && isValidId(permissionId)
+        && isValidHostelPermission(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isSessionActive(incoming().session_id)
+        && exists(/databases/$(database)/documents/students/$(incoming().student_id));
+      allow update: if isAdmin()
+        && isValidId(permissionId)
+        && isValidHostelPermission(incoming())
+        && existing().status != 'Returned'
+        && incoming().session_id == existing().session_id
+        && incoming().student_id == existing().student_id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'returned_at', 'updatedAt'])
+        && isSessionActive(existing().session_id);
+      allow delete: if isAdmin()
+        && isValidId(permissionId)
+        && isSessionActive(existing().session_id);
+    }
+
+    match /hostel_visitors/{visitorId} {
+      allow get: if isStaffOrAdmin() && isValidId(visitorId);
+      allow list: if isAdmin() || (isApprovedStaff() && existing().session_id is string);
+      allow create: if isAdmin()
+        && isValidId(visitorId)
+        && isValidHostelVisitor(incoming())
+        && incoming().checkInAt == request.time
+        && incoming().updatedAt == request.time
+        && isSessionActive(incoming().session_id)
+        && exists(/databases/$(database)/documents/students/$(incoming().student_id));
+      allow update: if isAdmin()
+        && isValidId(visitorId)
+        && isValidHostelVisitor(incoming())
+        && existing().check_out_at == null
+        && incoming().session_id == existing().session_id
+        && incoming().student_id == existing().student_id
+        && incoming().checkInAt == existing().checkInAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['check_out_at', 'updatedAt'])
+        && isSessionActive(existing().session_id);
+      allow delete: if isAdmin()
+        && isValidId(visitorId)
+        && isSessionActive(existing().session_id);
+    }
+
+    // ------------------------------------------------------------------------
+    // Announcements, Events, Gallery, Documents
+    // ------------------------------------------------------------------------
+    match /announcements/{announcementId} {
+      allow get: if (
+        isStaffOrAdmin() ||
+        (hasActiveStudentPortalSession() && existing().session_id == studentSessionSessionId())
+      ) && isValidId(announcementId);
+      allow list: if isAdmin()
+        || (isApprovedStaff() && existing().session_id is string)
+        || (hasActiveStudentPortalSession() && existing().session_id == studentSessionSessionId());
+      allow create: if isAdmin()
+        && isValidId(announcementId)
+        && isValidAnnouncement(incoming())
+        && incoming().createdAt == request.time
+        && isSessionActive(incoming().session_id);
+      allow update: if false;
+      allow delete: if isAdmin()
+        && isValidId(announcementId)
+        && isSessionActive(existing().session_id);
+    }
+
+    match /events/{eventId} {
+      allow get: if (
+        isStaffOrAdmin() ||
+        (hasActiveStudentPortalSession() && existing().session_id == studentSessionSessionId())
+      ) && isValidId(eventId);
+      allow list: if isAdmin()
+        || (isApprovedStaff() && existing().session_id is string)
+        || (hasActiveStudentPortalSession() && existing().session_id == studentSessionSessionId());
+      allow create: if isAdmin()
+        && isValidId(eventId)
+        && isValidSchoolEvent(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isSessionActive(incoming().session_id);
+      allow update: if isAdmin()
+        && isValidId(eventId)
+        && isValidSchoolEvent(incoming())
+        && incoming().session_id == existing().session_id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'event_date', 'location', 'description', 'image_path', 'image_url', 'image_name', 'image_content_type', 'image_size', 'image_updated_at', 'updatedAt'])
+        && isSessionActive(existing().session_id);
+      allow delete: if isAdmin()
+        && isValidId(eventId)
+        && isSessionActive(existing().session_id);
+    }
+
+    match /school_gallery/{photoId} {
+      allow get: if isStaffOrAdmin() && isValidId(photoId);
+      allow list: if isStaffOrAdmin();
+      allow create: if isAdmin()
+        && isValidId(photoId)
+        && isValidGalleryPhoto(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(photoId);
+    }
+
+    match /documents/{docId} {
+      allow get: if isStaffOrAdmin() && isValidId(docId);
+      allow list: if isStaffOrAdmin();
+      allow create: if isAdmin()
+        && isValidId(docId)
+        && isValidDocumentItem(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    // ------------------------------------------------------------------------
+    // Notifications, Read Receipts, Immutable Audit Logs
+    // ------------------------------------------------------------------------
+    match /notifications/{notificationId} {
+      allow get: if isStaffOrAdmin() && isValidId(notificationId);
+      allow list: if isStaffOrAdmin();
+      allow create: if isStaffOrAdmin()
+        && isValidId(notificationId)
+        && isValidNotification(incoming())
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /notification_reads/{readId} {
+      allow get: if isStaffOrAdmin() && isValidId(readId) && (isAdmin() || existing().user_id == request.auth.uid);
+      allow list: if isAdmin() || (isApprovedStaff() && existing().user_id == request.auth.uid);
+      allow create: if isStaffOrAdmin()
+        && isValidId(readId)
+        && isValidNotificationRead(incoming(), readId)
+        && incoming().user_id == request.auth.uid
+        && incoming().readAt == request.time
+        && exists(/databases/$(database)/documents/notifications/$(incoming().notification_id));
+      allow update: if isStaffOrAdmin()
+        && isValidId(readId)
+        && isValidNotificationRead(incoming(), readId)
+        && incoming().user_id == existing().user_id
+        && incoming().notification_id == existing().notification_id
+        && incoming().user_id == request.auth.uid
+        && incoming().readAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['readAt']);
+      allow delete: if false;
+    }
+
+    match /audit_logs/{logId} {
+      allow get, list: if isAdmin();
+      allow create: if isStaffOrAdmin()
+        && isValidId(logId)
+        && isValidAuditLog(incoming())
+        && incoming().actor_id == request.auth.uid
+        && incoming().createdAt == request.time
+        && (isAdmin() || incoming().actor_role == 'staff');
+      allow update, delete: if false;
+    }
+  }
+}
+
+
+========================================================================================
+FILE: storage.rules
+========================================================================================
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Default deny
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isBlockedEmail() {
+      return request.auth != null
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'smilegreat02@gmail.com';
+    }
+
+    function isAuthenticatedPortalUser() {
+      return request.auth != null
+        && !isBlockedEmail();
+    }
+
+    function isEmailAuthenticatedUser() {
+      return isAuthenticatedPortalUser()
+        && request.auth.token.email is string;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && !isBlockedEmail();
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdminEmail() {
+      return isVerifiedUser()
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'indomitablegeniusadmin@gmail.com';
+    }
+
+    function isValidImageUpload(maxMb) {
+      return request.resource != null
+        && request.resource.size <= maxMb * 1024 * 1024
+        && request.resource.contentType.matches('image/(jpeg|jpg|png|webp|gif)');
+    }
+
+    function isValidDocumentUpload(maxMb) {
+      return request.resource != null
+        && request.resource.size <= maxMb * 1024 * 1024
+        && (
+          request.resource.contentType.matches('application/pdf') ||
+          request.resource.contentType.matches('application/msword') ||
+          request.resource.contentType.matches('application/vnd\\..*') ||
+          request.resource.contentType.matches('text/(plain|csv)') ||
+          request.resource.contentType.matches('image/(jpeg|jpg|png|webp)')
+        );
+    }
+
+    // Student portraits (staff/admin write; authenticated portal & student sessions read)
+    match /student-photos/{allPaths=**} {
+      allow read: if isAuthenticatedPortalUser();
+      allow create, update: if isEmailAuthenticatedUser() && isValidImageUpload(5);
+      allow delete: if isEmailAuthenticatedUser();
+    }
+
+    // Staff portraits (owner self-upload under users/{uid}/ and admin-managed directory)
+    match /staff-photos/users/{uid}/{allPaths=**} {
+      allow read: if isAuthenticatedPortalUser();
+      allow create, update: if (isAdminEmail() || (isEmailAuthenticatedUser() && request.auth.uid == uid)) && isValidImageUpload(5);
+      allow delete: if isAdminEmail() || (isEmailAuthenticatedUser() && request.auth.uid == uid);
+    }
+
+    match /staff-photos/{allPaths=**} {
+      allow read: if isAuthenticatedPortalUser();
+      allow create, update: if isAdminEmail() && isValidImageUpload(5);
+      allow delete: if isAdminEmail();
+    }
+
+    match /leadership-photos/{allPaths=**} {
+      allow read: if isAuthenticatedPortalUser();
+      allow create, update: if isAdminEmail() && isValidImageUpload(5);
+      allow delete: if isAdminEmail();
+    }
+
+    match /school-gallery/{allPaths=**} {
+      allow read: if isAuthenticatedPortalUser();
+      allow create, update: if isAdminEmail() && isValidImageUpload(8);
+      allow delete: if isAdminEmail();
+    }
+
+    match /event-photos/{allPaths=**} {
+      allow read: if isAuthenticatedPortalUser();
+      allow create, update: if isAdminEmail() && isValidImageUpload(8);
+      allow delete: if isAdminEmail();
+    }
+
+    match /school-documents/{allPaths=**} {
+      allow read: if isAuthenticatedPortalUser();
+      allow create, update: if isAdminEmail() && isValidDocumentUpload(25);
+      allow delete: if isAdminEmail();
+    }
+  }
+}
+
+
+========================================================================================
+FILE: src/lib/portalApi.ts (ONLY REQUIRED EXPORT)
+========================================================================================
+import { getDownloadURL, ref } from 'firebase/storage';
+import { storage } from './firebase';
+
+const signedUrlCache = new Map<string, { url: string; expiresAt: number }>();
+
+export async function getSignedStorageUrl(
+  bucket: string,
+  path: string | null | undefined
+): Promise<string | null> {
+  if (!path) return null;
+  const key = `${bucket}:${path}`;
+  const cached = signedUrlCache.get(key);
+  if (cached && cached.expiresAt > Date.now() + 60_000) {
+    return cached.url;
+  }
+
+  try {
+    const url = await getDownloadURL(ref(storage, `${bucket}/${path}`));
+    signedUrlCache.set(key, {
+      url,
+      expiresAt: Date.now() + 3000_000,
+    });
+    return url;
+  } catch (err) {
+    console.warn(`Unable to resolve Storage URL for ${bucket}/${path}:`, err);
+    return null;
+  }
+}
