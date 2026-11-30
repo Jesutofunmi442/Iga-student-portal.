@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 
-export const SCHOOL_LOGO_SRC = '/assets/aistudio/images__16__e7b201b6.jpeg';
+export const SCHOOL_LOGO_SRC = `${import.meta.env.BASE_URL}assets/aistudio/images__16__e7b201b6.jpeg`;
 
 interface AcademyCrestProps {
   className?: string;
